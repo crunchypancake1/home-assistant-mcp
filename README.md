@@ -134,9 +134,9 @@ rather than guessing.
 npm install
 ```
 
-The undo journal is a D1 database: create `home-assistant-mcp-journal` and put
-its id in `wrangler.jsonc` under `d1_databases`. `npm run deploy` applies
-`migrations/` to it before deploying.
+The undo journal is a D1 database declared in `wrangler.jsonc` by name;
+`wrangler deploy` creates it if it does not exist, and the journal creates its
+table on first use.
 
 `HA_URL` is set in `wrangler.jsonc` under `vars` — point it at your own Home
 Assistant instance before deploying. `HA_ASSISTANT` is optional and names the
@@ -191,7 +191,7 @@ Assistant instance is required to run them.
 ## Deploy
 
 ```bash
-npm run deploy   # d1 migrations apply, then wrangler deploy
+npm run deploy   # wrangler deploy
 ```
 
 Or connect this repository to a Cloudflare Worker for git-based deploys.

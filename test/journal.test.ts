@@ -18,9 +18,15 @@ describe("D1Journal", () => {
   it("binds parameters and parses stored JSON", async () => {
     const calls: { sql: string; args: unknown[] }[] = [];
     const row = { id: 3, at: "t", kind: "k", target: "x", action: "update", before: '{"a":1}', after: null, summary: "s", revertible: 1 };
+    const batches: number[] = [];
     const db = {
+      batch: async (statements: unknown[]) => {
+        batches.push(statements.length);
+        return [];
+      },
       prepare(sql: string) {
         return {
+          sql,
           bind(...args: unknown[]) {
             calls.push({ sql, args });
             return {
@@ -40,5 +46,6 @@ describe("D1Journal", () => {
     expect(calls[1]!.sql).toContain("WHERE kind = ?");
     expect(calls[1]!.args).toEqual(["k", 5]);
     expect((await j.get(3))!.id).toBe(3);
+    expect(batches).toEqual([2]);
   });
 });

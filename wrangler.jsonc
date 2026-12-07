@@ -12,9 +12,7 @@
   "d1_databases": [
     {
       "binding": "JOURNAL",
-      "database_name": "home-assistant-mcp-journal",
-      "database_id": "5d4da69d-55ab-4462-9ff8-df2bc3e67cc7",
-      "migrations_dir": "migrations"
+      "database_name": "home-assistant-mcp-journal"
     }
   ],
   "vars": {

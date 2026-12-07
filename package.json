@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler d1 migrations apply JOURNAL --remote && wrangler deploy",
+    "deploy": "wrangler deploy",
     "types": "wrangler types",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

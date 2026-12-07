@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 npm run dev        # local dev via wrangler dev
-npm run deploy     # apply D1 migrations, then deploy to Cloudflare Workers
+npm run deploy     # deploy to Cloudflare Workers
 npm test           # run tests once (vitest)
 npm run test:watch # vitest in watch mode
 npm run typecheck  # tsc --noEmit
@@ -58,8 +58,8 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
   and REST endpoints; `changes.ts` holds the revert dispatch; `audit.ts` builds the findings report.
 - **`src/codemode/types.ts`** — the TypeScript declarations of `spec` and `ha` shown to the model.
 - **`src/codemode/wrap.ts`** — embeds the spec around search code.
-- **`src/journal.ts`** — undo log: `Journal` interface, `D1Journal` (binding `JOURNAL`, schema in
-  `migrations/0001_changes.sql`) and `MemoryJournal` (used when the binding is absent and in tests).
+- **`src/journal.ts`** — undo log: `Journal` interface, `D1Journal` (binding `JOURNAL`, creates its
+  `changes` table on first use) and `MemoryJournal` (used when the binding is absent and in tests).
 - **`src/ha/context.ts`** — `getContext(env)`: one `{client, catalog}` per isolate, keyed by URL,
   assistant and token.
 - **`src/ha/guard.ts`** — `assertAllowed` for services, raw requests and WebSocket commands. Denies
@@ -182,7 +182,7 @@ comprehension.
   HA user for the Expose list to be readable.
 - `MCP_AUTH_TOKEN` is a Secrets Store binding to `home-assistant-mcp-token`, same store.
 - `LOADER` is a `worker_loaders` binding for the Dynamic Worker sandbox (Workers Paid plan).
-- `JOURNAL` is a D1 binding (`home-assistant-mcp-journal`); `npm run deploy` applies `migrations/` first.
+- `JOURNAL` is a D1 binding (`home-assistant-mcp-journal`); `wrangler deploy` provisions the database by name if it does not exist.
   Create the database and put its id in `wrangler.jsonc`.
 - `HA_ASSISTANT` is an optional `vars` entry naming the assistant whose Expose list to use; it
   defaults to `conversation` (the others are `cloud.alexa` and `cloud.google_assistant`).

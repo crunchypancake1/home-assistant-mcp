@@ -70,10 +70,24 @@ const toChange = (row: Row): Change => ({
   revertible: row.revertible === 1,
 });
 
+const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, action TEXT NOT NULL, before TEXT, after TEXT, summary TEXT NOT NULL, revertible INTEGER NOT NULL DEFAULT 1)",
+  "CREATE INDEX IF NOT EXISTS changes_target ON changes (kind, target)",
+];
+
+const ready = new WeakSet<object>();
+
 export class D1Journal implements Journal {
   constructor(private readonly db: D1Database) {}
 
+  private async init(): Promise<void> {
+    if (ready.has(this.db)) return;
+    await this.db.batch(SCHEMA.map((sql) => this.db.prepare(sql)));
+    ready.add(this.db);
+  }
+
   async record(change: NewChange): Promise<number> {
+    await this.init();
     const result = await this.db
       .prepare("INSERT INTO changes (at, kind, target, action, before, after, summary, revertible) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(
@@ -91,6 +105,7 @@ export class D1Journal implements Journal {
   }
 
   async list(filter: ChangeFilter = {}): Promise<Change[]> {
+    await this.init();
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.kind) {
@@ -107,6 +122,7 @@ export class D1Journal implements Journal {
   }
 
   async get(id: number): Promise<Change | null> {
+    await this.init();
     const row = await this.db.prepare("SELECT * FROM changes WHERE id = ?").bind(id).first<Row>();
     return row ? toChange(row) : null;
   }
