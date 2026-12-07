@@ -1,9 +1,10 @@
-export interface Env {
-  HA_MCP: DurableObjectNamespace;
-  HA_URL: string;
-  HA_TOKEN: SecretsStoreSecret;
-  /** Assistant key whose Expose list defines the visible entity set. */
-  HA_ASSISTANT?: string;
+declare global {
+  namespace Cloudflare {
+    interface Env {
+      /** Assistant key whose Expose list defines the visible entity set. */
+      HA_ASSISTANT?: string;
+    }
+  }
 }
 
 export interface HaState {
@@ -32,4 +33,33 @@ export interface HaHistoryEntry {
   state: string;
   last_changed?: string;
   last_updated?: string;
+}
+
+export interface HaServiceField {
+  name?: string;
+  description?: string;
+  required?: boolean;
+  example?: unknown;
+  default?: unknown;
+  selector?: Record<string, unknown>;
+}
+
+export interface HaService {
+  name?: string;
+  description?: string;
+  fields?: Record<string, HaServiceField>;
+  target?: Record<string, unknown>;
+  response?: { optional?: boolean };
+}
+
+export interface HaServiceDomain {
+  domain: string;
+  services: Record<string, HaService>;
+}
+
+export interface HaConfig {
+  time_zone?: string;
+  unit_system?: Record<string, string>;
+  version?: string;
+  location_name?: string;
 }

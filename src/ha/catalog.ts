@@ -1,12 +1,14 @@
 import type { HomeAssistantClient } from "./api";
 import { domainOf } from "./format";
-import type { HaArea, HaState } from "../types";
+import type { HaArea, HaConfig, HaServiceDomain, HaState } from "../types";
 
-// The Durable Object outlives a single tool call, so these caches are what make a
-// multi-tool assistant turn cost one round trip to Home Assistant instead of six.
+// The catalog outlives a single tool call, so these caches are what make a
+// multi-call turn cost one round trip to Home Assistant instead of six.
 const STATES_TTL_MS = 3_000;
 const REGISTRY_TTL_MS = 10 * 60_000;
 const EXPOSURE_TTL_MS = 10 * 60_000;
+const SERVICES_TTL_MS = 10 * 60_000;
+const CONFIG_TTL_MS = 10 * 60_000;
 
 /**
  * Home Assistant's own "expose by default" rules, mirrored from
@@ -149,10 +151,21 @@ export class EntityCatalog {
   private readonly registry = new Slot<{ areas: HaArea[]; hidden: Set<string>; areaOf: Map<string, HaArea> }>(REGISTRY_TTL_MS);
   private readonly exposed = new Slot<{ ids: string[] | null; note: string | null }>(EXPOSURE_TTL_MS);
 
+  private readonly servicesSlot = new Slot<HaServiceDomain[]>(SERVICES_TTL_MS);
+  private readonly configSlot = new Slot<HaConfig>(CONFIG_TTL_MS);
+
   constructor(
     private readonly client: HomeAssistantClient,
     private readonly assistant: string,
   ) {}
+
+  services(): Promise<HaServiceDomain[]> {
+    return this.servicesSlot.get(() => this.client.getServices());
+  }
+
+  config(): Promise<HaConfig> {
+    return this.configSlot.get(() => this.client.getConfig());
+  }
 
   /** Called after a service call, so the next read reflects what just changed. */
   invalidateStates(): void {
@@ -163,6 +176,8 @@ export class EntityCatalog {
     this.states.clear();
     this.registry.clear();
     this.exposed.clear();
+    this.servicesSlot.clear();
+    this.configSlot.clear();
   }
 
   private loadStates(): Promise<HaState[]> {

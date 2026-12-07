@@ -1,36 +1,41 @@
 # Home Assistant MCP
 
 An [MCP](https://modelcontextprotocol.io) server that exposes a Home
-Assistant instance as a tool set, running as a stateful agent on Cloudflare
-Workers. Point an MCP client (Claude, etc.) at the deployed endpoint and it
-can read entity states, call services, run scripts and automations, and send
-commands to phones via the HA companion app — all against your own Home
-Assistant instance.
+Assistant instance to a model, running on Cloudflare Workers. Point an MCP
+client (Claude, etc.) at the deployed endpoint and it can read entity states,
+call services, run scripts and automations, read history and send commands to
+phones via the HA companion app — all against your own Home Assistant
+instance.
 
-The tool surface is built for a model rather than for the REST API: results
-are scoped to the entities you exposed to your voice assistant, rendered as
-one compact line per entity grouped by room, and every entity argument
-accepts a friendly name as readily as an `entity_id`.
+The server has two tools, `search` and `execute`. The model writes a
+JavaScript async arrow function and the server runs it in a sandboxed
+[Dynamic Worker](https://developers.cloudflare.com/workers/runtime-apis/bindings/worker-loader/):
+`search` against a `spec` object (services with their fields, entities, areas,
+phone commands), `execute` against a typed `ha` API. A whole turn — resolve,
+call, read back, history — fits in one execution, and the Home Assistant token
+never enters the sandbox.
+
+Entity arguments accept a friendly name as readily as an `entity_id`, and
+results are scoped to the entities you exposed to your voice assistant.
 
 ## How it works
 
 ```
-MCP client ──HTTP/SSE──► Worker (/mcp) ──► HomeAssistantMCP (Durable Object)
-                                                    │
-                                             EntityCatalog
-                                                    │
-                                          HomeAssistantClient
-                                                    │
-                     HA REST API + /api/websocket (long-lived token)
+MCP client ─► MCP portal ─Bearer─► Worker /mcp (stateless MCP handler)
+                                      │  tools: search, execute
+                                      ├─ buildSpec() ──► spec JSON embedded in the sandbox code
+                                      ├─ ha.* host functions ◄─RPC─ Dynamic Worker sandbox (no outbound network)
+                                      └─ EntityCatalog ─► HomeAssistantClient ─► HA REST API + /api/websocket
 ```
 
-`HomeAssistantMCP` is a [`McpAgent`](https://github.com/cloudflare/agents)
-hosted on a Durable Object. `EntityCatalog` sits between the tools and the
-API: it joins entity states to their area and floor, narrows them to the
-exposed set, resolves friendly names to entity IDs, and caches everything.
+`EntityCatalog` joins entity states to their area and floor, narrows them to
+the exposed set, resolves friendly names to entity IDs, and caches everything.
 `HomeAssistantClient` underneath is a thin, cache-free wrapper around the HA
 REST API. Areas, floors and hidden entities have no REST endpoint, so they
 come from a single `/api/template` Jinja render.
+
+`/mcp` requires `Authorization: Bearer <token>`, checked against the
+`home-assistant-mcp-token` secret.
 
 ### Only what you exposed
 
@@ -43,41 +48,47 @@ equivalent, and it requires a token belonging to an admin user).
 If that list can't be read, the server falls back to Home Assistant's own
 default-exposure rules — lights, switches, covers, climate, media players and
 the handful of sensor device classes HA itself exposes by default — and says
-so in `list_areas`. A filter narrow enough to match nothing exposed (say
-`domain: "automation"`) widens automatically, so nothing is unreachable.
+so in `spec.exposure`. `spec.entities` lists every entity with an `exposed`
+flag, so unexposed ones (automations, scripts, diagnostics) are one filter away.
 
 ### Caching
 
-The Durable Object outlives a tool call, so a multi-tool turn costs one
-request to Home Assistant rather than one per tool: states are cached for
-3 seconds and invalidated the moment a service call changes something, while
-the area registry and the Expose list are cached for 10 minutes.
+States are cached for 3 seconds and invalidated the moment a service call
+changes something, while the area registry, the Expose list, the service
+catalogue and the instance config are cached for 10 minutes. The cache lives
+per Worker isolate, so a burst of calls costs one request to Home Assistant.
+
+### Safety guard
+
+`homeassistant.stop`, `homeassistant.restart` and the `hassio` domain are
+blocked, `ha.request()` only reaches `/api/` (not `/api/websocket` or
+`/api/hassio*`), is GET-only under `/api/config`, `/api/states/*` and `/api/events/*`, and
+cannot reach blocked services through the raw `/api/services/...` path.
 
 ## Tools
 
 | Tool | Description |
 |---|---|
-| `get_entities` | Exposed entities grouped by area, filtered by domain / area / search / state |
-| `get_entity_state` | Full state and attributes for up to 20 entities at once |
-| `call_service` | Call any HA service (`light.turn_on`, `climate.set_temperature`, ...) |
-| `activate` | Trigger an automation, run a script, apply a scene, press a button |
-| `list_areas` | Areas with their floor and entity counts |
-| `get_history` | Time spent in each state plus the changes, for up to 10 entities |
-| `phone_list_capabilities` | List commands sendable to the HA mobile app |
-| `phone_send_command` | Send a command (e.g. DND toggle) to a phone |
+| `search` | Run code against `spec`: `services[domain][service]` (fields, selectors, targets), `entities`, `areas`, `phoneCommands`, `api`, `config`, `exposure` |
+| `execute` | Run code against `ha`: `states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`, `phoneCommand` |
 
-`get_entities` returns lines like:
+```js
+// search: fields of the climate services
+async () => Object.fromEntries(
+  Object.entries(spec.services.climate).map(([n, s]) => [n, s.fields])
+)
 
+// execute: turn off every light upstairs and report what changed
+async () => (await ha.callService("light", "turn_off", { area_id: "upstairs" })).changed
+
+// execute: a service that returns data
+async () => (await ha.callService("weather", "get_forecasts",
+  { entity_id: "weather.home", type: "daily" }, { returnResponse: true })).response
 ```
-## Kitchen — Ground
-light.kitchen_ceiling | Kitchen Ceiling | on | brightness=71%
-sensor.kitchen_temp | Kitchen Temperature | 21.4 °C
-```
 
-Anything taking an entity — `get_entity_state`, `call_service`'s
-`entity_id`, `activate`, `get_history` — accepts `"kitchen ceiling"` just as
-well as `light.kitchen_ceiling`, and answers an ambiguous name with the
-candidates rather than a guess.
+Anything taking an entity accepts `"kitchen ceiling"` just as well as
+`light.kitchen_ceiling`, and an ambiguous name throws with the candidates
+rather than guessing.
 
 ## Setup
 
@@ -108,7 +119,18 @@ wrangler secrets-store secret create <store-id> \
 ]
 ```
 
-For local dev, create a local-only secret with the same name (omit
+`MCP_AUTH_TOKEN` is the bearer token clients must present. Create it the same
+way, with a long random value, under the name `home-assistant-mcp-token`, and
+configure the MCP portal's upstream server (or any other client) to send it as
+`Authorization: Bearer <token>`.
+
+The sandbox needs the `LOADER` Worker Loader binding (`worker_loaders` in
+`wrangler.jsonc`), which requires the Workers Paid plan.
+
+After editing `wrangler.jsonc`, run `npm run types` to regenerate
+`worker-configuration.d.ts`.
+
+For local dev, create local-only secrets with the same names (omit
 `--remote`) so `wrangler dev` has something to read.
 
 ## Development
@@ -118,6 +140,7 @@ npm run dev          # wrangler dev
 npm test             # vitest run
 npm run test:watch   # vitest watch mode
 npm run typecheck    # tsc --noEmit
+npm run types        # wrangler types
 ```
 
 Tests mock `fetch` — including the WebSocket handshake — so no live Home
@@ -130,13 +153,13 @@ npm run deploy
 ```
 
 Or connect this repository to a Cloudflare Worker for git-based deploys.
-Either way, the `home-assistant-token` secret must exist in the account's
-Secrets Store — it is never stored in the repo.
+Either way, the `home-assistant-token` and `home-assistant-mcp-token` secrets
+must exist in the account's Secrets Store — they are never stored in the repo.
 
 ## Stack
 
-- [Cloudflare Workers](https://developers.cloudflare.com/workers/) + Durable
-  Objects (SQLite-backed)
-- [Cloudflare Agents SDK](https://github.com/cloudflare/agents) (`agents/mcp`)
-- [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk)
+- [Cloudflare Workers](https://developers.cloudflare.com/workers/) + Worker Loader (Dynamic Workers)
+- [Cloudflare Agents SDK](https://github.com/cloudflare/agents) (`agents/mcp/server`) and
+  [`@cloudflare/codemode`](https://github.com/cloudflare/agents/tree/main/packages/codemode)
+- [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) v2
 - TypeScript, [Zod](https://zod.dev/) for tool input schemas, [Vitest](https://vitest.dev/)

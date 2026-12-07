@@ -10,42 +10,64 @@ npm run deploy     # deploy to Cloudflare Workers
 npm test           # run tests once (vitest)
 npm run test:watch # vitest in watch mode
 npm run typecheck  # tsc --noEmit
+npm run types      # regenerate worker-configuration.d.ts from wrangler.jsonc
 ```
 
 Run a single test file: `npx vitest run test/catalog.test.ts`
 
 ## Architecture
 
-This is a **Cloudflare Workers MCP server** that exposes Home Assistant as an MCP tool set. It uses
-the [Cloudflare Agents SDK](https://github.com/cloudflare/agents) (`agents/mcp`) to host a stateful
-MCP agent on a Durable Object.
+This is a **Cloudflare Workers MCP server** with two tools, `search` and `execute`. The calling
+model writes a JavaScript async arrow function; `search` runs it against a `spec` object
+(services, entities, areas, ...) and `execute` runs it against an `ha` helper API, both inside a
+sandboxed Dynamic Worker (`@cloudflare/codemode`'s `DynamicWorkerExecutor`, `LOADER` binding, no
+outbound network). The HA token never enters the sandbox: `ha.*` calls are RPC'd back to the host.
+The MCP layer is stateless (`createMcpHandler` from `agents/mcp/server`, MCP SDK v2).
 
 ```
-MCP client ──HTTP/SSE──► Worker (/mcp) ──► HomeAssistantMCP (Durable Object)
-                                                    │
-                                             EntityCatalog  ← all caching lives here
-                                                    │
-                                          HomeAssistantClient
-                                                    │
-                     HA REST API + /api/websocket (Bearer / long-lived token)
+MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHandler, stateless)
+                                              │  tools: search, execute
+                                              ├─ buildSpec()  ──► spec JSON embedded in sandbox code
+                                              ├─ host fns (ha.*) ◄─RPC─ Dynamic Worker sandbox (LOADER, no outbound)
+                                              └─ EntityCatalog (module scope, per isolate) ─► HomeAssistantClient ─► HA
 ```
 
 ### Key components
 
-- **`src/index.ts`** — Worker entry point; `HomeAssistantMCP.serve("/mcp", { binding: "HA_MCP" })`.
-- **`src/agent.ts`** — `HomeAssistantMCP extends McpAgent<Env>`. Registers the tools in `init()`,
-  renders their text output, and carries the server `instructions` string that tells a calling model
-  how the tool set is meant to be used.
+- **`src/index.ts`** — Worker entry. Checks the bearer token on `/mcp`, then hands off to the handler.
+- **`src/auth.ts`** — `isAuthorized`: compares SHA-256 digests of the presented and expected token.
+- **`src/server.ts`** — `createServer()`: the `McpServer` with `search`/`execute`, their descriptions
+  (TS types of `spec` and `ha`, examples), the executor, and result truncation. The only module that
+  imports `cloudflare:workers` and `@cloudflare/codemode`, so tests never load it.
+- **`src/codemode/spec.ts`** — `buildSpec(catalog)`: services with fields/selectors/targets, all
+  entities with an `exposed` flag, areas, phone commands, REST endpoints, config, exposure.
+- **`src/codemode/host.ts`** — `createHostFns(catalog, client)`: the `ha.*` functions
+  (`states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`,
+  `phoneCommand`).
+- **`src/codemode/types.ts`** — the TypeScript declarations of `spec` and `ha` shown to the model.
+- **`src/codemode/wrap.ts`** — embeds the spec around search code.
+- **`src/ha/context.ts`** — `getContext(env)`: one `{client, catalog}` per isolate, keyed by URL,
+  assistant and token.
+- **`src/ha/guard.ts`** — `assertAllowed`: denies `homeassistant.stop|restart`, `hassio.*`, request
+  paths outside `/api/`, `/api/websocket`, `/api/hassio*`, non-GET under `/api/config` and
+  `/api/states/*` and `/api/events/*`, and the same services reached through `POST /api/services/...`. Runs inside both
+  `callService` and `request`.
 - **`src/ha/catalog.ts`** — `EntityCatalog`: the queryable view of the house. Joins states to areas
   and floors, narrows them to the exposed set, resolves friendly names to entity IDs, and owns every
   cache. Holds no Workers-runtime imports, so tests can exercise it directly.
 - **`src/ha/api.ts`** — `HomeAssistantClient`: thin, cache-free wrapper around the HA REST API plus
-  the one WebSocket command below. Normalises errors into `HaApiError`, including HA's response body.
-- **`src/ha/format.ts`** — pure rendering helpers (compact entity lines, durations, history
-  summaries). No I/O, so it is unit-testable in isolation.
+  the one WebSocket command below. Includes `getServices`, `getConfig`, `callService` (with
+  `?return_response`) and `raw` (generic `/api/*`). Normalises errors into `HaApiError`.
+- **`src/ha/format.ts`** — pure helpers (`domainOf`, `stateWithUnit`, durations, history summaries).
 - **`src/ha/phone-commands.ts`** — `PHONE_COMMANDS`: manifest of commands sendable to the HA
-  companion app via `notify.mobile_app_*`.
-- **`src/types.ts`** — `Env`, `HaState`, `HaArea`, `HaRegistry`, `HaHistoryEntry`.
+  companion app via `notify.mobile_app_*`; surfaced in `spec.phoneCommands`.
+- **`src/types.ts`** — HA data types; `Env` comes from the generated `worker-configuration.d.ts`.
+
+### Authentication
+
+`/mcp` requires `Authorization: Bearer <token>`. The token is the `MCP_AUTH_TOKEN` Secrets Store
+binding (secret `home-assistant-mcp-token`); a missing or wrong token gets `401` with
+`WWW-Authenticate: Bearer`. The MCP portal's upstream server is configured with the same token.
 
 ### The exposed-entity set
 
@@ -69,8 +91,7 @@ to the unexposed ones and says so, so a caller never has to retry with `include_
 
 ### Service-call targeting
 
-`EntityCatalog.resolveServiceData` normalises a `call_service` payload before it reaches HA. Three
-things a calling model gets wrong otherwise:
+`ha.callService` runs the payload through `EntityCatalog.resolveServiceData` before it reaches HA:
 
 - **`target` is nested.** HA's YAML puts `entity_id` under `target:`, so models emit it that way, but
   `POST /api/services/...` reads the targeting keys off the top level and rejects the nested form. It
@@ -81,19 +102,24 @@ things a calling model gets wrong otherwise:
   are resolved to IDs; an unresolvable reference is reported with the offending string rather than
   being sent on.
 
+Services that return data (`weather.get_forecasts`, `calendar.get_events`, ...) need
+`{ returnResponse: true }`, which appends `?return_response` and yields `{ changed, response }`.
+
 ### Caching
 
-The Durable Object outlives a single tool call, so `EntityCatalog` caches through a `Slot<T>` that
-holds the **in-flight promise** rather than the resolved value — concurrent handlers cannot all miss
-at once and stampede HA — and drops a rejected load instead of pinning the failure for the TTL.
+`getContext` keeps one `EntityCatalog` per isolate, so its caches span requests. `EntityCatalog`
+caches through a `Slot<T>` that holds the **in-flight promise** rather than the resolved value, so
+concurrent handlers cannot all miss at once and stampede HA, and a rejected load is dropped
+instead of pinning the failure for the TTL.
 
 | Cache | TTL | Invalidated by |
 |---|---|---|
-| `/api/states` | 3 s | `invalidateStates()` after every service call |
+| `/api/states` | 3 s | `invalidateStates()` after every service call and non-GET `request` |
 | Registry (areas, floors, hidden) | 10 min | `invalidateAll()` |
 | Expose list | 10 min | `invalidateAll()` |
+| Services (`/api/services`) | 10 min | `invalidateAll()` |
+| Config (`/api/config`) | 10 min | `invalidateAll()` |
 
-The 3-second states TTL is what collapses a multi-tool assistant turn into a single request to HA.
 The Expose list is cached separately from the fallback so the fallback is always computed against
 current states, not against whatever states were loaded when the Expose call last failed.
 
@@ -111,19 +137,25 @@ comprehension.
 
 - `HA_URL` is a `vars` entry in `wrangler.jsonc` (`https://home.crunchypancake.com`).
 - `HA_TOKEN` is a Secrets Store binding (`secrets_store_secrets`), pointing at the
-  `home-assistant-token` secret. It's an async binding — read via `await env.HA_TOKEN.get()` (done
-  once in `agent.ts#init`), not a plain string like a `vars` entry. It must belong to an **admin**
+  `home-assistant-token` secret. It's an async binding — read via `await env.HA_TOKEN.get()` (in
+  `getContext`), not a plain string like a `vars` entry. It must belong to an **admin**
   HA user for the Expose list to be readable.
+- `MCP_AUTH_TOKEN` is a Secrets Store binding to `home-assistant-mcp-token`, same store.
+- `LOADER` is a `worker_loaders` binding for the Dynamic Worker sandbox (Workers Paid plan).
 - `HA_ASSISTANT` is an optional `vars` entry naming the assistant whose Expose list to use; it
   defaults to `conversation` (the others are `cloud.alexa` and `cloud.google_assistant`).
-- The Durable Object is declared with `new_sqlite_classes` (migration tag `v1`).
+- `worker-configuration.d.ts` is generated by `npm run types`; rerun it after editing `wrangler.jsonc`.
 - Route: `home.crunchypancake.com/mcp` (zone `crunchypancake.com`). The Worker's own subrequests to
   `/api/*` on that same hostname fall through to Home Assistant, since the route is path-scoped.
+- The MCP portal can apply its own Code Mode; connect without `?codemode=search_and_execute` to
+  avoid nested sandboxes.
 
 ### Tests
 
 Vitest with `environment: "node"`; `globalThis.fetch` is mocked via `vi.spyOn`, so no live HA
-instance is needed. `test/ha-api.test.ts` drives the WebSocket handshake against a fake socket,
-`test/catalog.test.ts` exercises filtering, exposure fallback, caching and name resolution against a
-stub client, and `test/format.test.ts` covers the pure renderers. The MCP agent layer itself is not
-tested.
+instance is needed. `test/ha-api.test.ts` drives the WebSocket handshake against a fake socket and
+covers the REST wrapper, `test/catalog.test.ts` exercises filtering, exposure fallback, caching and
+name resolution against a stub client, `test/host.test.ts` covers the `ha.*` functions,
+`test/guard.test.ts` the deny/allow matrix, `test/spec.test.ts` `buildSpec`, `test/auth.test.ts`
+the bearer check and `test/format.test.ts` the pure helpers. The sandbox and MCP layer
+(`src/server.ts`) need workerd and are not unit-tested.

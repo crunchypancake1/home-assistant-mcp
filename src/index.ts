@@ -1,7 +1,18 @@
-import { HomeAssistantMCP } from "./agent";
+import { createMcpHandler } from "agents/mcp/server";
+import { isAuthorized } from "./auth";
+import { createServer } from "./server";
 
-export { HomeAssistantMCP };
+const handler = createMcpHandler(createServer, {
+  route: "/mcp",
+  allowedHostnames: ["home.crunchypancake.com", "localhost", "127.0.0.1"],
+});
 
 export default {
-  ...HomeAssistantMCP.serve("/mcp", { binding: "HA_MCP" }),
-};
+  async fetch(request, env, ctx) {
+    const expected = await env.MCP_AUTH_TOKEN.get();
+    if (!(await isAuthorized(request, expected))) {
+      return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+    }
+    return handler(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;

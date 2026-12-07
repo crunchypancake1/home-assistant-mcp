@@ -2,12 +2,13 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "home-assistant-mcp",
   "main": "src/index.ts",
-  "compatibility_date": "2026-06-01",
+  "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
-  "durable_objects": {
-    "bindings": [{ "name": "HA_MCP", "class_name": "HomeAssistantMCP" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HomeAssistantMCP"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["HomeAssistantMCP"] },
+    { "tag": "v2", "deleted_classes": ["HomeAssistantMCP"] }
+  ],
+  "worker_loaders": [{ "binding": "LOADER" }],
   "vars": {
     "HA_URL": "https://home.crunchypancake.com"
   },
@@ -16,6 +17,11 @@
       "binding": "HA_TOKEN",
       "store_id": "d947ac5bb8ef4800ac46fc59128a1a09",
       "secret_name": "home-assistant-token"
+    },
+    {
+      "binding": "MCP_AUTH_TOKEN",
+      "store_id": "d947ac5bb8ef4800ac46fc59128a1a09",
+      "secret_name": "home-assistant-mcp-token"
     }
   ],
   "workers_dev": false,

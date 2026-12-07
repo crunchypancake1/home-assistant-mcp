@@ -1,4 +1,30 @@
-import type { HaArea, HaHistoryEntry, HaRegistry, HaState } from "../types";
+import type {
+  HaArea,
+  HaConfig,
+  HaHistoryEntry,
+  HaRegistry,
+  HaServiceDomain,
+  HaState,
+} from "../types";
+
+export interface ServiceResult {
+  changed: HaState[];
+  /** Present only when the call asked for `returnResponse` and the service returns data. */
+  response: unknown;
+}
+
+export interface RawRequest {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  query?: Record<string, string | number | boolean | undefined>;
+  body?: unknown;
+}
+
+export interface HistoryWindow {
+  hours?: number;
+  start?: Date;
+  end?: Date;
+}
 
 export class HaApiError extends Error {
   constructor(
@@ -72,29 +98,57 @@ export class HomeAssistantClient {
     return res.json() as Promise<HaState[]>;
   }
 
-  async getEntityState(entityId: string): Promise<HaState | null> {
-    const path = `/api/states/${encodeURIComponent(entityId)}`;
-    const res = await this.send(path);
-    if (res.status === 404) return null;
-    if (!res.ok) await this.fail(res, path);
-    return res.json() as Promise<HaState>;
-  }
-
   async callService(
     domain: string,
     service: string,
     serviceData: Record<string, unknown> = {},
-  ): Promise<HaState[]> {
-    const path = `/api/services/${encodeURIComponent(domain)}/${encodeURIComponent(service)}`;
+    options: { returnResponse?: boolean } = {},
+  ): Promise<ServiceResult> {
+    const path =
+      `/api/services/${encodeURIComponent(domain)}/${encodeURIComponent(service)}` +
+      (options.returnResponse ? "?return_response" : "");
     const res = await this.request(path, { method: "POST", body: JSON.stringify(serviceData) });
-    const body = await res.json();
-    return Array.isArray(body) ? (body as HaState[]) : [];
+    const body = (await res.json()) as unknown;
+    if (Array.isArray(body)) return { changed: body as HaState[], response: undefined };
+    const wrapped = (body ?? {}) as { changed_states?: HaState[]; service_response?: unknown };
+    return {
+      changed: Array.isArray(wrapped.changed_states) ? wrapped.changed_states : [],
+      response: wrapped.service_response,
+    };
+  }
+
+  async getServices(): Promise<HaServiceDomain[]> {
+    const res = await this.request("/api/services");
+    const body = (await res.json()) as unknown;
+    return Array.isArray(body) ? (body as HaServiceDomain[]) : [];
+  }
+
+  async getConfig(): Promise<HaConfig> {
+    const res = await this.request("/api/config");
+    return (await res.json()) as HaConfig;
+  }
+
+  /** Generic `/api/*` request; JSON bodies are parsed, anything else comes back as text. */
+  async raw(options: RawRequest): Promise<unknown> {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(options.query ?? {})) {
+      if (value !== undefined) query.set(key, String(value));
+    }
+    const qs = query.size > 0 ? `?${query}` : "";
+    const path = `${options.path}${qs}`;
+    const hasBody = options.body !== undefined && options.method !== "GET";
+    const res = await this.request(path, {
+      method: options.method,
+      body: hasBody ? JSON.stringify(options.body) : undefined,
+    });
+    const type = res.headers.get("content-type") ?? "";
+    return type.includes("json") ? res.json() : res.text();
   }
 
   /** One request covers every entity; the response is one series per entity, in request order. */
-  async getHistory(entityIds: string[], hoursBack: number): Promise<HaHistoryEntry[][]> {
-    const end = new Date();
-    const start = new Date(end.getTime() - hoursBack * 60 * 60 * 1000);
+  async getHistory(entityIds: string[], window: HistoryWindow = {}): Promise<HaHistoryEntry[][]> {
+    const end = window.end ?? new Date();
+    const start = window.start ?? new Date(end.getTime() - (window.hours ?? 24) * 60 * 60 * 1000);
     const filter = encodeURIComponent(entityIds.join(","));
     const path =
       `/api/history/period/${encodeURIComponent(start.toISOString())}` +

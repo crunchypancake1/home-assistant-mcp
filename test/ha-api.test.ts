@@ -96,21 +96,6 @@ describe("HomeAssistantClient", () => {
     });
   });
 
-  describe("getEntityState", () => {
-    it("returns null for a missing entity", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 404 }));
-      expect(await client.getEntityState("light.nope")).toBeNull();
-    });
-
-    it("encodes the entity id", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(new Response(JSON.stringify(makeState("light.a")), { status: 200 }));
-      await client.getEntityState("light.a b");
-      expect(spy.mock.calls[0]![0]).toBe("https://ha.example.com/api/states/light.a%20b");
-    });
-  });
-
   describe("callService", () => {
     it("posts the payload and returns the affected states", async () => {
       const spy = vi
@@ -123,14 +108,68 @@ describe("HomeAssistantClient", () => {
       expect(url).toBe("https://ha.example.com/api/services/light/turn_on");
       expect(init.method).toBe("POST");
       expect(JSON.parse(init.body as string)).toEqual({ entity_id: "light.a" });
-      expect(affected).toHaveLength(1);
+      expect(affected.changed).toHaveLength(1);
+      expect(affected.response).toBeUndefined();
+    });
+
+    it("asks for the service response and unwraps it", async () => {
+      const spy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ changed_states: [], service_response: { "weather.home": { forecast: [] } } }),
+          { status: 200 },
+        ),
+      );
+      const result = await client.callService("weather", "get_forecasts", {}, { returnResponse: true });
+      expect(spy.mock.calls[0]![0]).toBe(
+        "https://ha.example.com/api/services/weather/get_forecasts?return_response",
+      );
+      expect(result.response).toEqual({ "weather.home": { forecast: [] } });
     });
 
     it("tolerates a non-array response body", async () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         new Response(JSON.stringify({ ok: true }), { status: 200 }),
       );
-      expect(await client.callService("script", "turn_on")).toEqual([]);
+      expect((await client.callService("script", "turn_on")).changed).toEqual([]);
+    });
+  });
+
+  describe("getServices and getConfig", () => {
+    it("reads the service catalogue", async () => {
+      const spy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response(JSON.stringify([{ domain: "light", services: {} }]), { status: 200 }));
+      expect(await client.getServices()).toEqual([{ domain: "light", services: {} }]);
+      expect(spy.mock.calls[0]![0]).toBe("https://ha.example.com/api/services");
+    });
+
+    it("reads the config", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(JSON.stringify({ time_zone: "Europe/Copenhagen" }), { status: 200 }),
+      );
+      expect((await client.getConfig()).time_zone).toBe("Europe/Copenhagen");
+    });
+  });
+
+  describe("raw", () => {
+    it("builds the query string and parses JSON", async () => {
+      const spy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify([1]), { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      const out = await client.raw({ method: "GET", path: "/api/logbook/2026-01-01", query: { entity: "light.a", x: undefined } });
+      expect(spy.mock.calls[0]![0]).toBe("https://ha.example.com/api/logbook/2026-01-01?entity=light.a");
+      expect(out).toEqual([1]);
+    });
+
+    it("returns text for non-JSON bodies and sends a JSON body on POST", async () => {
+      const spy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response("hello", { status: 200, headers: { "content-type": "text/plain" } }));
+      const out = await client.raw({ method: "POST", path: "/api/template", body: { template: "x" } });
+      expect(out).toBe("hello");
+      expect((spy.mock.calls[0]![1] as RequestInit).body).toBe('{"template":"x"}');
     });
   });
 
@@ -140,7 +179,7 @@ describe("HomeAssistantClient", () => {
         .spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(new Response(JSON.stringify([[{ state: "on", last_changed: "x" }]]), { status: 200 }));
 
-      const series = await client.getHistory(["light.a", "light.b"], 12);
+      const series = await client.getHistory(["light.a", "light.b"], { hours: 12 });
 
       const url = spy.mock.calls[0]![0] as string;
       expect(url).toContain("filter_entity_id=light.a%2Clight.b");
