@@ -8,7 +8,10 @@ const ALLOWED_HASSIO_SERVICES = new Set([
   "app_start", "app_stop", "app_restart", "addon_start", "addon_stop", "addon_restart",
 ]);
 const PROTECTED_UPDATES = /^update\.home_assistant_(core|supervisor|operating_system)_update$/;
-const DENIED_WS = new Set(["backup/restore", "backup/delete", "fire_event", "hassio/update/core"]);
+const DENIED_WS = new Set([
+  "backup/restore", "backup/delete", "fire_event", "hassio/update/core",
+  "recorder/clear_statistics", "recorder/update_statistics_metadata", "recorder/change_statistics_unit",
+]);
 const SUPERVISOR_GET = [
   /^\/(info|core\/info|os\/info|host\/info|resolution\/info|supervisor\/info|addons|apps)$/,
   /^\/(addons|apps)\/[a-z0-9_]+\/(info|stats)$/,

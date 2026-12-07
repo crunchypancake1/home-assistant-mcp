@@ -80,7 +80,7 @@ describe("assertAllowed services (management rules)", () => {
 
 describe("assertAllowed websocket", () => {
   it("denies auth, backup restore/delete, fire_event and core updates", () => {
-    for (const type of ["auth/long_lived_access_token", "config/auth/create", "config/auth_provider/homeassistant/create", "backup/restore", "backup/delete", "fire_event", "hassio/update/core", "hassio/update/os"]) {
+    for (const type of ["auth/long_lived_access_token", "config/auth/create", "config/auth_provider/homeassistant/create", "backup/restore", "backup/delete", "fire_event", "hassio/update/core", "hassio/update/os", "recorder/clear_statistics"]) {
       expect(ws(type), type).toThrow(/Blocked/);
     }
     expect(ws("auth/current_user")).not.toThrow();
