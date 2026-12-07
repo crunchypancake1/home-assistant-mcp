@@ -55,14 +55,22 @@ async function deleteConfig(s: Session, domain: ItemDomain, id: string): Promise
   s.catalog.invalidateStates();
 }
 
+const ENTITY_LOOKUP_ATTEMPTS = 4;
+const ENTITY_LOOKUP_DELAY_MS = 400;
+
+// The registry entry appears shortly after the config is written, so a new item needs a few tries.
 async function entityIdOf(s: Session, domain: ItemDomain, id: string): Promise<string | null> {
-  try {
-    const entries = await ws<Rec[]>(s, "config/entity_registry/list");
-    const hit = entries.find((e) => e["unique_id"] === id && String(e["entity_id"]).startsWith(`${domain}.`));
-    return hit ? String(hit["entity_id"]) : null;
-  } catch {
-    return null;
+  for (let attempt = 0; attempt < ENTITY_LOOKUP_ATTEMPTS; attempt++) {
+    try {
+      const entries = await ws<Rec[]>(s, "config/entity_registry/list");
+      const hit = entries.find((e) => e["unique_id"] === id && String(e["entity_id"]).startsWith(`${domain}.`));
+      if (hit) return String(hit["entity_id"]);
+    } catch {
+      return null;
+    }
+    if (attempt < ENTITY_LOOKUP_ATTEMPTS - 1) await new Promise((resolve) => setTimeout(resolve, ENTITY_LOOKUP_DELAY_MS));
   }
+  return null;
 }
 
 async function validate(s: Session, domain: ItemDomain, config: Rec): Promise<void> {

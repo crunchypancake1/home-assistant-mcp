@@ -167,17 +167,24 @@ async function updateFindings(s: Session): Promise<Finding[]> {
   }));
 }
 
+const BENIGN_STATISTIC_ISSUES = new Set(["no_state", "entity_not_recorded"]);
+
 async function recorderFindings(s: Session): Promise<Finding[]> {
   const issues = await ws<Rec>(s, "recorder/validate_statistics");
-  return Object.entries(isRecord(issues) ? issues : {})
-    .filter(([, list]) => Array.isArray(list) && list.length > 0)
-    .map(([id, list]) => ({
-      severity: "warning" as const,
-      kind: "statistics_issue",
-      target: id,
-      message: `Statistics for ${id}: ${(list as Rec[]).map((i) => String(i["type"])).join(", ")}`,
-      hint: "Fix in Developer Tools > Statistics, or ha.ws('recorder/clear_statistics', ...) is not allowed; ask the user.",
-    }));
+  const byType = new Map<string, string[]>();
+  for (const [id, list] of Object.entries(isRecord(issues) ? issues : {})) {
+    for (const issue of Array.isArray(list) ? (list as Rec[]) : []) {
+      const type = String(issue["type"]);
+      byType.set(type, [...(byType.get(type) ?? []), id]);
+    }
+  }
+  return [...byType.entries()].map(([type, ids]) => ({
+    severity: BENIGN_STATISTIC_ISSUES.has(type) ? ("info" as const) : ("warning" as const),
+    kind: "statistics_issue",
+    target: type,
+    message: `${ids.length} statistics have issue "${type}", e.g. ${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ", ..." : ""}`,
+    hint: "Developer Tools > Statistics offers fixes; clearing statistics is not available through this server, so ask the user.",
+  }));
 }
 
 /** One report of what needs attention; each check is isolated so a failing one only adds an info finding. */

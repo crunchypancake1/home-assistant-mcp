@@ -45,6 +45,19 @@ describe("audit", () => {
     expect(report.summary.error).toBeGreaterThan(0);
   });
 
+  it("groups statistics issues by type instead of one finding per entity", async () => {
+    const s = stubSession({
+      ws: (type) =>
+        type === "recorder/validate_statistics"
+          ? { "sensor.a": [{ type: "no_state" }], "sensor.b": [{ type: "no_state" }], "sensor.c": [{ type: "units_changed" }] }
+          : {},
+    });
+    const stats = (await audit(s.session)).findings.filter((f) => f.kind === "statistics_issue");
+    expect(stats).toHaveLength(2);
+    expect(stats.find((f) => f.target === "no_state")).toMatchObject({ severity: "info", message: expect.stringContaining("2 statistics") });
+    expect(stats.find((f) => f.target === "units_changed")!.severity).toBe("warning");
+  });
+
   it("reports a failing check instead of failing the audit", async () => {
     const s = stubSession({ ws: (type) => (type === "repairs/list_issues" ? new HaApiError(0, "x", "not admin") : {}) });
     const report = await audit(s.session);
