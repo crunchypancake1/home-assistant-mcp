@@ -2,7 +2,6 @@ import type { HomeAssistantClient, RawRequest } from "../ha/api";
 import type { EntityCatalog, EntityInfo, Resolution } from "../ha/catalog";
 import { formatDuration, summarizeHistory } from "../ha/format";
 import { assertAllowed } from "../ha/guard";
-import { PHONE_COMMANDS } from "../ha/phone-commands";
 
 const DEFAULT_STATES_LIMIT = 500;
 const MAX_HISTORY_ENTITIES = 20;
@@ -102,6 +101,7 @@ export function createHostFns(catalog: EntityCatalog, client: HomeAssistantClien
     if (targeted.kind === "area") {
       throw new Error(`No area matches "${targeted.ref}". Check spec.areas for the names that exist.`);
     }
+    assertAllowed({ kind: "service", domain, service, data: targeted.data });
     try {
       const result = await client.callService(domain, service, targeted.data, {
         returnResponse: options?.returnResponse,
@@ -198,21 +198,6 @@ export function createHostFns(catalog: EntityCatalog, client: HomeAssistantClien
       } finally {
         if (options.method.toUpperCase() !== "GET") catalog.invalidateStates();
       }
-    },
-
-    async phoneCommand(device: string, command: string, data: Record<string, unknown> = {}) {
-      const spec = PHONE_COMMANDS.find((c) => c.command === command);
-      if (!spec) {
-        throw new Error(`Unknown phone command "${command}". Known: ${PHONE_COMMANDS.map((c) => c.command).join(", ")}.`);
-      }
-      const missing = spec.params.filter((p) => p.required && (data ?? {})[p.name] === undefined).map((p) => p.name);
-      if (missing.length > 0) throw new Error(`${command} needs: ${missing.join(", ")}.`);
-      const name = String(device).trim().replace(/^notify\./, "").replace(/^mobile_app_/, "");
-      if (!/^[a-z0-9_]+$/.test(name)) {
-        throw new Error(`"${device}" is not a valid device name; use the name shown in the companion app, e.g. "pixel_8".`);
-      }
-      await client.callService("notify", `mobile_app_${name}`, { message: command, data: data ?? {} });
-      return { sent: command, to: `notify.mobile_app_${name}` };
     },
   };
 

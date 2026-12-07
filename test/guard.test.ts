@@ -5,11 +5,11 @@ const service = (domain: string, svc: string) => () => assertAllowed({ kind: "se
 const request = (method: string, path: string) => () => assertAllowed({ kind: "request", method, path });
 
 describe("assertAllowed services", () => {
-  it("blocks stop, restart and the hassio domain", () => {
+  it("blocks stop, restart and hassio host services", () => {
     expect(service("homeassistant", "restart")).toThrow(/Blocked/);
     expect(service("homeassistant", "stop")).toThrow(/Blocked/);
     expect(service("HomeAssistant", "Restart")).toThrow(/Blocked/);
-    expect(service("hassio", "addon_stop")).toThrow(/Blocked/);
+    expect(service("hassio", "host_reboot")).toThrow(/Blocked/);
   });
 
   it("allows ordinary services", () => {
@@ -50,7 +50,64 @@ describe("assertAllowed requests", () => {
   it("applies the service deny list to the raw services path", () => {
     expect(request("POST", "/api/services/homeassistant/restart")).toThrow(/Blocked/);
     expect(request("POST", "/api/services/homeassistant/%72estart")).toThrow(/Blocked/);
-    expect(request("POST", "/api/services/hassio/addon_start")).toThrow(/Blocked/);
+    expect(request("POST", "/api/services/hassio/host_reboot")).toThrow(/Blocked/);
     expect(request("POST", "/api/services/light/turn_on")).not.toThrow();
+  });
+});
+
+import { scanActions } from "../src/ha/guard";
+
+const ws = (type: string, payload: Record<string, unknown> = {}) => () => assertAllowed({ kind: "ws", type, payload });
+
+describe("assertAllowed services (management rules)", () => {
+  it("allows app start/stop/restart and denies the rest of hassio", () => {
+    expect(service("hassio", "app_start")).not.toThrow();
+    expect(service("hassio", "addon_restart")).not.toThrow();
+    expect(service("hassio", "host_reboot")).toThrow(/Blocked/);
+    expect(service("hassio", "backup_full")).toThrow(/Blocked/);
+  });
+
+  it("requires update.install to name non-core update entities", () => {
+    const install = (data: Record<string, unknown>) => () => assertAllowed({ kind: "service", domain: "update", service: "install", data });
+    expect(install({ entity_id: "update.hacs_update" })).not.toThrow();
+    expect(install({ entity_id: "update.home_assistant_core_update" })).toThrow(/Core/);
+    expect(install({ entity_id: ["update.a", "update.home_assistant_operating_system_update"] })).toThrow(/Core/);
+    expect(install({ entity_id: "all" })).toThrow(/Core/);
+    expect(install({})).toThrow(/Core/);
+    expect(request("POST", "/api/services/update/install")).toThrow(/ha\.updates\.install/);
+  });
+});
+
+describe("assertAllowed websocket", () => {
+  it("denies auth, backup restore/delete, fire_event and core updates", () => {
+    for (const type of ["auth/long_lived_access_token", "config/auth/create", "config/auth_provider/homeassistant/create", "backup/restore", "backup/delete", "fire_event", "hassio/update/core", "hassio/update/os"]) {
+      expect(ws(type), type).toThrow(/Blocked/);
+    }
+    expect(ws("auth/current_user")).not.toThrow();
+    expect(ws("trace/list", { domain: "automation" })).not.toThrow();
+    expect(ws("hassio/update/addon", { addon: "a" })).not.toThrow();
+  });
+
+  it("re-checks call_service and execute_script", () => {
+    expect(ws("call_service", { domain: "homeassistant", service: "restart" })).toThrow(/Blocked/);
+    expect(ws("call_service", { domain: "light", service: "turn_on" })).not.toThrow();
+    expect(ws("execute_script", { sequence: [{ action: "homeassistant.stop" }] })).toThrow(/Blocked/);
+    expect(ws("execute_script", { sequence: [{ action: "light.turn_on" }] })).not.toThrow();
+  });
+
+  it("limits supervisor/api to the read endpoints and app control", () => {
+    expect(ws("supervisor/api", { endpoint: "/core/info", method: "get" })).not.toThrow();
+    expect(ws("supervisor/api", { endpoint: "/addons/core_ssh/restart", method: "post" })).not.toThrow();
+    expect(ws("supervisor/api", { endpoint: "/host/reboot", method: "post" })).toThrow(/Blocked/);
+    expect(ws("supervisor/api", { endpoint: "/backups/abc/restore/full", method: "post" })).toThrow(/Blocked/);
+    expect(ws("supervisor/api", { endpoint: "/addons/x/uninstall", method: "post" })).toThrow(/Blocked/);
+  });
+});
+
+describe("scanActions", () => {
+  it("finds denied services nested in choose/sequence blocks, old and new keys", () => {
+    expect(() => scanActions([{ choose: [{ sequence: [{ service: "homeassistant.restart" }] }] }])).toThrow(/Blocked/);
+    expect(() => scanActions({ actions: [{ if: [], then: [{ action: "hassio.host_shutdown" }] }] })).toThrow(/Blocked/);
+    expect(() => scanActions([{ action: "light.turn_on", target: { entity_id: "light.a" } }])).not.toThrow();
   });
 });

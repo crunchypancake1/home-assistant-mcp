@@ -1,20 +1,89 @@
 export type GuardedAction =
-  | { kind: "service"; domain: string; service: string }
-  | { kind: "request"; method: string; path: string };
+  | { kind: "service"; domain: string; service: string; data?: Record<string, unknown> }
+  | { kind: "request"; method: string; path: string }
+  | { kind: "ws"; type: string; payload?: Record<string, unknown> };
 
 const DENIED_SERVICES = new Set(["homeassistant.stop", "homeassistant.restart"]);
-const DENIED_SERVICE_DOMAINS = new Set(["hassio"]);
+const ALLOWED_HASSIO_SERVICES = new Set([
+  "app_start", "app_stop", "app_restart", "addon_start", "addon_stop", "addon_restart",
+]);
+const PROTECTED_UPDATES = /^update\.home_assistant_(core|supervisor|operating_system)_update$/;
+const DENIED_WS = new Set(["backup/restore", "backup/delete", "fire_event", "hassio/update/core"]);
+const SUPERVISOR_GET = [
+  /^\/(info|core\/info|os\/info|host\/info|resolution\/info|supervisor\/info|addons|apps)$/,
+  /^\/(addons|apps)\/[a-z0-9_]+\/(info|stats)$/,
+];
+const SUPERVISOR_POST = /^\/(addons|apps)\/[a-z0-9_]+\/(start|stop|restart|update)$/;
 
 function deny(reason: string): never {
   throw new Error(`Blocked: ${reason}`);
 }
 
-function assertServiceAllowed(domain: string, service: string): void {
+function entityIds(data: Record<string, unknown> | undefined): string[] | "all" | null {
+  const target = (data?.["target"] ?? {}) as Record<string, unknown>;
+  const raw = data?.["entity_id"] ?? target["entity_id"];
+  if (raw === undefined) return null;
+  const list = (Array.isArray(raw) ? raw : String(raw).split(",")).map((v) => String(v).trim().toLowerCase());
+  return list.includes("all") ? "all" : list;
+}
+
+function assertServiceAllowed(domain: string, service: string, data?: Record<string, unknown>): void {
   const d = domain.trim().toLowerCase();
   const s = service.trim().toLowerCase();
-  if (DENIED_SERVICES.has(`${d}.${s}`) || DENIED_SERVICE_DOMAINS.has(d)) {
-    deny(`service ${d}.${s} is not available through this server.`);
+  const blocked = () => deny(`service ${d}.${s} is not available through this server.`);
+  if (DENIED_SERVICES.has(`${d}.${s}`)) blocked();
+  if (d === "hassio" && !ALLOWED_HASSIO_SERVICES.has(s)) blocked();
+  if (d === "update" && s === "install" && data !== undefined) {
+    const ids = entityIds(data);
+    if (ids === "all" || ids === null || ids.some((id) => PROTECTED_UPDATES.test(id))) {
+      deny("update.install must name its update entities, and never Home Assistant Core, the Operating System or the Supervisor.");
+    }
   }
+}
+
+/** Best-effort walk of an automation/script config for denied `action:`/`service:` calls; templated names are not checked. */
+export function scanActions(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) scanActions(item);
+    return;
+  }
+  if (node === null || typeof node !== "object") return;
+  const obj = node as Record<string, unknown>;
+  for (const key of ["action", "service"]) {
+    const value = obj[key];
+    const match = typeof value === "string" ? /^([a-z0-9_]+)\.([a-z0-9_]+)$/i.exec(value.trim()) : null;
+    if (match) {
+      const data = { ...((obj["data"] as object) ?? {}), target: obj["target"], entity_id: obj["entity_id"] } as Record<string, unknown>;
+      assertServiceAllowed(match[1]!, match[2]!, data);
+    }
+  }
+  for (const value of Object.values(obj)) scanActions(value);
+}
+
+function assertSupervisorAllowed(payload: Record<string, unknown> | undefined): void {
+  const endpoint = String(payload?.["endpoint"] ?? "");
+  const method = String(payload?.["method"] ?? "get").toLowerCase();
+  const allowed =
+    method === "get" ? SUPERVISOR_GET.some((re) => re.test(endpoint)) : method === "post" && SUPERVISOR_POST.test(endpoint);
+  if (!allowed) deny(`supervisor/api ${method.toUpperCase()} ${endpoint} is not available through this server.`);
+}
+
+function assertWsAllowed(type: string, payload: Record<string, unknown> | undefined): void {
+  const t = type.trim().toLowerCase();
+  const blocked = () => deny(`WebSocket command ${t} is not available through this server.`);
+  if (t.startsWith("auth/") && t !== "auth/current_user") blocked();
+  if (t.startsWith("config/auth")) blocked();
+  if (DENIED_WS.has(t)) blocked();
+  if (t.startsWith("hassio/update/") && t !== "hassio/update/addon") blocked();
+  if (t === "call_service") {
+    assertServiceAllowed(
+      String(payload?.["domain"] ?? ""),
+      String(payload?.["service"] ?? ""),
+      { ...((payload?.["service_data"] as object) ?? {}), target: payload?.["target"] },
+    );
+  }
+  if (t === "execute_script") scanActions(payload?.["sequence"]);
+  if (t === "supervisor/api") assertSupervisorAllowed(payload);
 }
 
 function decode(segment: string): string {
@@ -49,15 +118,19 @@ function assertRequestAllowed(method: string, rawPath: string): void {
     deny("writing /api/states/* sets fake states; use a service call to change a device.");
   }
   const service = /^\/api\/services\/([^/]+)\/([^/]+)\/?$/.exec(path);
-  if (service && verb !== "GET") assertServiceAllowed(service[1]!, service[2]!);
+  if (service && verb !== "GET") {
+    assertServiceAllowed(service[1]!, service[2]!);
+    if (service[1] === "update" && service[2] === "install") deny("update.install is only available through ha.updates.install.");
+  }
   if (path.startsWith("/api/services/") && !service && verb !== "GET") {
     const [domain] = path.slice("/api/services/".length).split("/");
     assertServiceAllowed(domain ?? "", "");
   }
 }
 
-/** Throws a readable error when a service call or raw request is outside what the server permits. */
+/** Throws a readable error when a service call, raw request or WebSocket command is outside what the server permits. */
 export function assertAllowed(action: GuardedAction): void {
-  if (action.kind === "service") assertServiceAllowed(action.domain, action.service);
+  if (action.kind === "service") assertServiceAllowed(action.domain, action.service, action.data);
+  else if (action.kind === "ws") assertWsAllowed(action.type, action.payload);
   else assertRequestAllowed(action.method, action.path);
 }

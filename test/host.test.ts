@@ -117,7 +117,7 @@ describe("host request and template", () => {
     const { ha, raw, invalidate } = setup();
     await expect(ha.request({ method: "POST", path: "/api/services/homeassistant/restart" })).rejects.toThrow(/Blocked/);
     expect(raw).not.toHaveBeenCalled();
-    await ha.request({ method: "GET", path: "/api/error_log" });
+    await ha.request({ method: "GET", path: "/api/config" });
     expect(invalidate).not.toHaveBeenCalled();
     await expect(ha.request({ method: "POST", path: "/api/events/x" })).rejects.toThrow(/Blocked/);
     await ha.request({ method: "post" as "POST", path: "/api/services/light/turn_on" });
@@ -129,17 +129,5 @@ describe("host request and template", () => {
     const { ha, raw } = setup();
     expect(await ha.template("{{ 1 }}")).toBe("rendered");
     expect(raw).toHaveBeenCalledWith({ method: "POST", path: "/api/template", body: { template: "{{ 1 }}" } });
-  });
-});
-
-describe("host phoneCommand", () => {
-  it("validates the command and required params, then notifies", async () => {
-    const { ha, callService } = setup();
-    await expect(ha.phoneCommand("pixel_8", "command_nope")).rejects.toThrow(/Unknown phone command/);
-    await expect(ha.phoneCommand("pixel_8", "command_dnd")).rejects.toThrow(/needs: state/);
-    await expect(ha.phoneCommand("Pixel 8!", "command_dnd", { state: "off" })).rejects.toThrow(/not a valid device/);
-    const out = await ha.phoneCommand("mobile_app_pixel_8", "command_dnd", { state: "off" });
-    expect(out.to).toBe("notify.mobile_app_pixel_8");
-    expect(callService).toHaveBeenCalledWith("notify", "mobile_app_pixel_8", { message: "command_dnd", data: { state: "off" } });
   });
 });

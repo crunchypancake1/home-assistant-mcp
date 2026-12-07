@@ -9,6 +9,7 @@ const REGISTRY_TTL_MS = 10 * 60_000;
 const EXPOSURE_TTL_MS = 10 * 60_000;
 const SERVICES_TTL_MS = 10 * 60_000;
 const CONFIG_TTL_MS = 10 * 60_000;
+const ENTRIES_TTL_MS = 30_000;
 
 /**
  * Home Assistant's own "expose by default" rules, mirrored from
@@ -153,6 +154,8 @@ export class EntityCatalog {
 
   private readonly servicesSlot = new Slot<HaServiceDomain[]>(SERVICES_TTL_MS);
   private readonly configSlot = new Slot<HaConfig>(CONFIG_TTL_MS);
+  private readonly entriesSlot = new Slot<unknown[]>(ENTRIES_TTL_MS);
+  private readonly keyed = new Map<string, Slot<unknown>>();
 
   constructor(
     private readonly client: HomeAssistantClient,
@@ -167,6 +170,20 @@ export class EntityCatalog {
     return this.configSlot.get(() => this.client.getConfig());
   }
 
+  configEntries(): Promise<unknown[]> {
+    return this.entriesSlot.get(async () => this.client.getConfigEntries());
+  }
+
+  /** A TTL cache for values that are cheap to key by name (integration index, translations). */
+  cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
+    let slot = this.keyed.get(key) as Slot<T> | undefined;
+    if (!slot) {
+      slot = new Slot<T>(ttlMs);
+      this.keyed.set(key, slot as Slot<unknown>);
+    }
+    return slot.get(load);
+  }
+
   /** Called after a service call, so the next read reflects what just changed. */
   invalidateStates(): void {
     this.states.clear();
@@ -178,6 +195,8 @@ export class EntityCatalog {
     this.exposed.clear();
     this.servicesSlot.clear();
     this.configSlot.clear();
+    this.entriesSlot.clear();
+    this.keyed.clear();
   }
 
   private loadStates(): Promise<HaState[]> {

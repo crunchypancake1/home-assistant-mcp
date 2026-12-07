@@ -6,6 +6,10 @@ import type {
   HaServiceDomain,
   HaState,
 } from "../types";
+import { HaApiError } from "./errors";
+import { HaSocket } from "./ws";
+
+export { HaApiError };
 
 export interface ServiceResult {
   changed: HaState[];
@@ -18,23 +22,13 @@ export interface RawRequest {
   path: string;
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
+  headers?: Record<string, string>;
 }
 
 export interface HistoryWindow {
   hours?: number;
   start?: Date;
   end?: Date;
-}
-
-export class HaApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly path: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "HaApiError";
-  }
 }
 
 /**
@@ -51,8 +45,6 @@ const REGISTRY_TEMPLATE =
   '{%- if is_hidden_entity(s.entity_id) -%}{%- set ns.hidden = ns.hidden + [s.entity_id] -%}{%- endif -%}' +
   '{%- endfor -%}' +
   '{{ {"areas": ns.areas, "hidden": ns.hidden} | tojson }}';
-
-const WS_TIMEOUT_MS = 8_000;
 
 /** Thin wrapper around the Home Assistant REST and WebSocket APIs. Holds no cache. */
 export class HomeAssistantClient {
@@ -140,6 +132,7 @@ export class HomeAssistantClient {
     const res = await this.request(path, {
       method: options.method,
       body: hasBody ? JSON.stringify(options.body) : undefined,
+      headers: options.headers,
     });
     const type = res.headers.get("content-type") ?? "";
     return type.includes("json") ? res.json() : res.text();
@@ -187,73 +180,34 @@ export class HomeAssistantClient {
     }
   }
 
+  /** A lazily-connected WebSocket session for the commands that have no REST equivalent. */
+  socket(): HaSocket {
+    return new HaSocket(this.origin, this.token);
+  }
+
+  async getConfigEntries(): Promise<unknown[]> {
+    const res = await this.request("/api/config/config_entries/entry");
+    const body = (await res.json()) as unknown;
+    return Array.isArray(body) ? body : [];
+  }
+
   /**
    * Entity IDs the user has exposed to `assistant` in Settings → Voice assistants.
    * Only the WebSocket API can answer this — there is no REST equivalent — and the
    * command is admin-only, so a non-admin token fails here and the caller falls back.
    */
   async listExposedEntities(assistant: string): Promise<string[]> {
-    const res = await fetch(`${this.origin}/api/websocket`, { headers: { Upgrade: "websocket" } });
-    const ws = res.webSocket;
-    if (!ws) {
-      throw new HaApiError(res.status, "/api/websocket", `WebSocket handshake refused (HTTP ${res.status})`);
+    const socket = this.socket();
+    try {
+      const result = await socket.command<{ exposed_entities?: Record<string, Record<string, boolean>> }>(
+        "homeassistant/expose_entity/list",
+      );
+      const exposed = result?.exposed_entities ?? {};
+      return Object.entries(exposed)
+        .filter(([, assistants]) => assistants?.[assistant] === true)
+        .map(([entityId]) => entityId);
+    } finally {
+      socket.close();
     }
-    ws.accept();
-
-    return new Promise<string[]>((resolve, reject) => {
-      let settled = false;
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try {
-          ws.close(1000, "done");
-        } catch {
-          // Already closing; nothing to clean up.
-        }
-        fn();
-      };
-      const fail = (message: string) =>
-        finish(() => reject(new HaApiError(0, "/api/websocket", message)));
-
-      const timer = setTimeout(() => fail(`timed out after ${WS_TIMEOUT_MS}ms`), WS_TIMEOUT_MS);
-
-      ws.addEventListener("message", (event) => {
-        if (typeof event.data !== "string") return;
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(event.data) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        switch (msg["type"]) {
-          case "auth_required":
-            ws.send(JSON.stringify({ type: "auth", access_token: this.token }));
-            return;
-          case "auth_ok":
-            ws.send(JSON.stringify({ id: 1, type: "homeassistant/expose_entity/list" }));
-            return;
-          case "auth_invalid":
-            fail("WebSocket auth rejected — HA_TOKEN is not valid for the WebSocket API");
-            return;
-          case "result": {
-            if (msg["success"] !== true) {
-              const err = msg["error"] as { message?: string } | undefined;
-              fail(`expose_entity/list failed: ${err?.message ?? "unknown error"}`);
-              return;
-            }
-            const result = msg["result"] as { exposed_entities?: Record<string, Record<string, boolean>> };
-            const exposed = result?.exposed_entities ?? {};
-            const ids = Object.entries(exposed)
-              .filter(([, assistants]) => assistants?.[assistant] === true)
-              .map(([entityId]) => entityId);
-            finish(() => resolve(ids));
-          }
-        }
-      });
-
-      ws.addEventListener("error", () => fail("WebSocket error"));
-      ws.addEventListener("close", () => fail("WebSocket closed before a result arrived"));
-    });
   }
 }

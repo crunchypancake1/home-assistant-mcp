@@ -9,6 +9,14 @@
     { "tag": "v2", "deleted_classes": ["HomeAssistantMCP"] }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
+  "d1_databases": [
+    {
+      "binding": "JOURNAL",
+      "database_name": "home-assistant-mcp-journal",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
   "vars": {
     "HA_URL": "https://home.crunchypancake.com"
   },

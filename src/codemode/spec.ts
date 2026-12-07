@@ -1,5 +1,6 @@
 import type { EntityCatalog } from "../ha/catalog";
-import { PHONE_COMMANDS, type PhoneCommand } from "../ha/phone-commands";
+import { apiDocs, type ApiDocs } from "./api";
+import { GUIDES, WS_COMMANDS, type WsCommand } from "./guides";
 import type { HaConfig } from "../types";
 
 export interface SpecField {
@@ -43,13 +44,31 @@ export interface SpecApiEndpoint {
   description: string;
 }
 
+export interface SpecInventory {
+  integrations: { entry_id: string; domain: string; title: string; state: string }[];
+  automations: SpecItem[];
+  scripts: SpecItem[];
+  scenes: SpecItem[];
+}
+
+export interface SpecItem {
+  entity_id: string;
+  id: string | null;
+  alias: string;
+  state: string;
+  last_triggered: string | null;
+}
+
 export interface Spec {
   services: Record<string, Record<string, SpecService>>;
   entities: SpecEntity[];
   areas: SpecArea[];
-  phoneCommands: { usage: string; commands: PhoneCommand[] };
+  docs: ApiDocs;
+  guides: Record<string, string>;
+  ws: WsCommand[];
+  inventory: SpecInventory;
   api: SpecApiEndpoint[];
-  config: Pick<HaConfig, "time_zone" | "unit_system" | "version" | "location_name">;
+  config: Pick<HaConfig, "time_zone" | "unit_system" | "version" | "location_name" | "state" | "safe_mode" | "recovery_mode">;
   exposure: { source: "expose" | "defaults"; note: string | null };
 }
 
@@ -59,14 +78,35 @@ export const API_ENDPOINTS: SpecApiEndpoint[] = [
   { method: "GET", path: "/api/calendars", description: "List calendar entities." },
   { method: "GET", path: "/api/calendars/<calendar entity_id>", description: "Calendar events; query: start, end (both required, ISO)." },
   { method: "POST", path: "/api/template", description: "Render a Jinja template; body { template }. Same as ha.template." },
-  { method: "GET", path: "/api/config", description: "Instance configuration (time zone, units, version)." },
-  { method: "GET", path: "/api/error_log", description: "Plain-text Home Assistant log." },
+  { method: "GET", path: "/api/config", description: "Instance configuration (time zone, units, version, state, safe_mode)." },
+  { method: "GET", path: "/api/config/automation/config/<id>", description: "Automation config (also script, scene). Writes go through ha.automations.save, not request." },
+  { method: "GET", path: "/api/config/config_entries/entry", description: "Config entries with state; ha.integrations.installed condenses it." },
+  { method: "GET", path: "/api/config/config_entries/flow_handlers?type=integration", description: "Domains that can be added through a config flow." },
+  { method: "GET", path: "/api/diagnostics/config_entry/<entry_id>", description: "Integration diagnostics dump." },
+  { method: "GET", path: "/api/repairs/issues", description: "Open repair issues; ha.system.repairs condenses it." },
   { method: "GET", path: "/api/camera_proxy/<camera entity_id>", description: "Camera snapshot (binary; not useful as text)." },
   { method: "GET", path: "/api/events", description: "List event types with listener counts." },
 ];
 
+function inventoryItems(snapshot: Awaited<ReturnType<EntityCatalog["snapshot"]>>, domain: string): SpecItem[] {
+  return snapshot.entities
+    .filter((e) => e.domain === domain)
+    .map((e) => ({
+      entity_id: e.entity_id,
+      id: domain === "script" ? e.entity_id.slice("script.".length) : typeof e.attributes["id"] === "string" ? e.attributes["id"] : null,
+      alias: e.name,
+      state: e.state,
+      last_triggered: typeof e.attributes["last_triggered"] === "string" ? e.attributes["last_triggered"] : null,
+    }));
+}
+
 export async function buildSpec(catalog: EntityCatalog): Promise<Spec> {
-  const [domains, config, snapshot] = await Promise.all([catalog.services(), catalog.config(), catalog.snapshot()]);
+  const [domains, config, snapshot, entries] = await Promise.all([
+    catalog.services(),
+    catalog.config(),
+    catalog.snapshot(),
+    catalog.configEntries().catch(() => [] as unknown[]),
+  ]);
 
   const services: Spec["services"] = {};
   for (const { domain, services: byName } of domains) {
@@ -112,9 +152,19 @@ export async function buildSpec(catalog: EntityCatalog): Promise<Spec> {
     services,
     entities,
     areas: snapshot.areas,
-    phoneCommands: {
-      usage: 'await ha.phoneCommand("<device name as in the companion app>", "<command>", { ...params })',
-      commands: PHONE_COMMANDS,
+    docs: apiDocs(),
+    guides: GUIDES,
+    ws: WS_COMMANDS,
+    inventory: {
+      integrations: (entries as Record<string, string>[]).map((e) => ({
+        entry_id: e["entry_id"]!,
+        domain: e["domain"]!,
+        title: e["title"]!,
+        state: e["state"]!,
+      })),
+      automations: inventoryItems(snapshot, "automation"),
+      scripts: inventoryItems(snapshot, "script"),
+      scenes: inventoryItems(snapshot, "scene"),
     },
     api: API_ENDPOINTS,
     config: {
@@ -122,6 +172,9 @@ export async function buildSpec(catalog: EntityCatalog): Promise<Spec> {
       unit_system: config.unit_system,
       version: config.version,
       location_name: config.location_name,
+      state: config.state,
+      safe_mode: config.safe_mode,
+      recovery_mode: config.recovery_mode,
     },
     exposure: { source: snapshot.exposure.source, note: snapshot.exposure.note },
   };

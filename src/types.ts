@@ -62,4 +62,7 @@ export interface HaConfig {
   unit_system?: Record<string, string>;
   version?: string;
   location_name?: string;
+  state?: string;
+  safe_mode?: boolean;
+  recovery_mode?: boolean;
 }

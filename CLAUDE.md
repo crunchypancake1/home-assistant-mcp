@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 npm run dev        # local dev via wrangler dev
-npm run deploy     # deploy to Cloudflare Workers
+npm run deploy     # apply D1 migrations, then deploy to Cloudflare Workers
 npm test           # run tests once (vitest)
 npm run test:watch # vitest in watch mode
 npm run typecheck  # tsc --noEmit
@@ -19,7 +19,7 @@ Run a single test file: `npx vitest run test/catalog.test.ts`
 
 This is a **Cloudflare Workers MCP server** with two tools, `search` and `execute`. The calling
 model writes a JavaScript async arrow function; `search` runs it against a `spec` object
-(services, entities, areas, ...) and `execute` runs it against an `ha` helper API, both inside a
+(services, entities, areas, ...) and `execute` runs it against an `ha` API (entity basics plus administration namespaces), both inside a
 sandboxed Dynamic Worker (`@cloudflare/codemode`'s `DynamicWorkerExecutor`, `LOADER` binding, no
 outbound network). The HA token never enters the sandbox: `ha.*` calls are RPC'd back to the host.
 The MCP layer is stateless (`createMcpHandler` from `agents/mcp/server`, MCP SDK v2).
@@ -29,6 +29,7 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
                                               │  tools: search, execute
                                               ├─ buildSpec()  ──► spec JSON embedded in sandbox code
                                               ├─ host fns (ha.*) ◄─RPC─ Dynamic Worker sandbox (LOADER, no outbound)
+                                              ├─ Session (per execute): HaSocket (WebSocket) + Journal (D1)
                                               └─ EntityCatalog (module scope, per isolate) ─► HomeAssistantClient ─► HA
 ```
 
@@ -37,30 +38,51 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
 - **`src/index.ts`** — Worker entry. Checks the bearer token on `/mcp`, then hands off to the handler.
 - **`src/auth.ts`** — `isAuthorized`: compares SHA-256 digests of the presented and expected token.
 - **`src/server.ts`** — `createServer()`: the `McpServer` with `search`/`execute`, their descriptions
-  (TS types of `spec` and `ha`, examples), the executor, and result truncation. The only module that
-  imports `cloudflare:workers` and `@cloudflare/codemode`, so tests never load it.
+  (TS types of `spec` and `ha`, the namespace index, examples), the executor (60 s timeout), result
+  truncation, and the per-call `Session` (closed in `finally`). `execute` is `destructiveHint: true`.
+  The only module that imports `cloudflare:workers` and `@cloudflare/codemode`, so tests never load it.
 - **`src/codemode/spec.ts`** — `buildSpec(catalog)`: services with fields/selectors/targets, all
-  entities with an `exposed` flag, areas, phone commands, REST endpoints, config, exposure.
-- **`src/codemode/host.ts`** — `createHostFns(catalog, client)`: the `ha.*` functions
-  (`states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`,
-  `phoneCommand`).
+  entities with an `exposed` flag, areas, `docs` (from the manifest), `guides`, `ws` catalog,
+  `inventory` (config entries, automations/scripts/scenes), REST endpoints, config, exposure.
+- **`src/codemode/guides.ts`** — `GUIDES` recipes and the `WS_COMMANDS` catalog shown in `spec`.
+- **`src/codemode/host.ts`** — `createHostFns(catalog, client)`: the entity-basics functions
+  (`states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`).
+- **`src/codemode/api/`** — the host-API manifest. Each namespace file exports
+  `{ summary, fns: { name: { signature, doc, write, run(session, ...args) } } }`. `index.ts` derives
+  from it the flat sandbox functions (`automations_save`), the prelude that assembles
+  `ha.automations.save`, `spec.docs` and the execute-description namespace index, so docs cannot
+  drift from the code. `core.ts` holds the top-level fns (entity basics, `find`, `related`, `audit`,
+  `ws`, `wsCollect`); `automations|scripts|scenes` share `config-items.ts` (config editor, validation,
+  traces); `integrations.ts` + `flow.ts` normalise config/options/repair flows; `registry`, `helpers`,
+  `dashboards`, `hacs`, `updates`, `logs`, `system`, `apps`, `blueprints`, `dev` map onto WebSocket
+  and REST endpoints; `changes.ts` holds the revert dispatch; `audit.ts` builds the findings report.
 - **`src/codemode/types.ts`** — the TypeScript declarations of `spec` and `ha` shown to the model.
 - **`src/codemode/wrap.ts`** — embeds the spec around search code.
+- **`src/journal.ts`** — undo log: `Journal` interface, `D1Journal` (binding `JOURNAL`, schema in
+  `migrations/0001_changes.sql`) and `MemoryJournal` (used when the binding is absent and in tests).
 - **`src/ha/context.ts`** — `getContext(env)`: one `{client, catalog}` per isolate, keyed by URL,
   assistant and token.
-- **`src/ha/guard.ts`** — `assertAllowed`: denies `homeassistant.stop|restart`, `hassio.*`, request
-  paths outside `/api/`, `/api/websocket`, `/api/hassio*`, non-GET under `/api/config` and
-  `/api/states/*` and `/api/events/*`, and the same services reached through `POST /api/services/...`. Runs inside both
-  `callService` and `request`.
+- **`src/ha/guard.ts`** — `assertAllowed` for services, raw requests and WebSocket commands. Denies
+  `homeassistant.stop|restart`, `hassio.*` except `app_*`/`addon_*` start/stop/restart, `update.install`
+  without explicit non-Core/OS/Supervisor entities, request paths outside `/api/`, `/api/websocket`,
+  `/api/hassio*`, non-GET under `/api/config` and `/api/states/*` and `/api/events/*`, and the same
+  services through `POST /api/services/...`. WebSocket denylist: `auth/*` (except `auth/current_user`),
+  `config/auth*`, `backup/restore|delete`, `fire_event`, `hassio/update/*` except `addon`;
+  `call_service` and `execute_script` are re-checked and `supervisor/api` is limited to read endpoints
+  plus app start/stop/restart/update. `scanActions` walks automation/script configs for denied
+  `action`/`service` strings (templated names cannot be checked). Runs inside `callService`, `request`,
+  `ha.ws`/`wsCollect`, the config writers and `dev.runActions`.
 - **`src/ha/catalog.ts`** — `EntityCatalog`: the queryable view of the house. Joins states to areas
   and floors, narrows them to the exposed set, resolves friendly names to entity IDs, and owns every
   cache. Holds no Workers-runtime imports, so tests can exercise it directly.
+- **`src/ha/ws.ts`** — `HaSocket`: one authenticated WebSocket, connected lazily, commands multiplexed
+  by id (`command`), event subscriptions gathered for a few seconds (`collect`), `close()`.
+- **`src/ha/session.ts`** — `createSession(env)`: `{client, catalog, ws, journal, core}` for one
+  `execute` call; `buildSession` assembles one from parts (tests).
 - **`src/ha/api.ts`** — `HomeAssistantClient`: thin, cache-free wrapper around the HA REST API plus
-  the one WebSocket command below. Includes `getServices`, `getConfig`, `callService` (with
+  `socket()` and `listExposedEntities`. Includes `getServices`, `getConfig`, `callService` (with
   `?return_response`) and `raw` (generic `/api/*`). Normalises errors into `HaApiError`.
 - **`src/ha/format.ts`** — pure helpers (`domainOf`, `stateWithUnit`, durations, history summaries).
-- **`src/ha/phone-commands.ts`** — `PHONE_COMMANDS`: manifest of commands sendable to the HA
-  companion app via `notify.mobile_app_*`; surfaced in `spec.phoneCommands`.
 - **`src/types.ts`** — HA data types; `Env` comes from the generated `worker-configuration.d.ts`.
 
 ### Authentication
@@ -119,9 +141,27 @@ instead of pinning the failure for the TTL.
 | Expose list | 10 min | `invalidateAll()` |
 | Services (`/api/services`) | 10 min | `invalidateAll()` |
 | Config (`/api/config`) | 10 min | `invalidateAll()` |
+| Config entries | 30 s | `invalidateAll()` |
+| Integration index, flow translations | 1 h | `invalidateAll()` |
 
 The Expose list is cached separately from the fallback so the fallback is always computed against
 current states, not against whatever states were loaded when the Expose call last failed.
+
+### Management API
+
+- **Config writers** (`automations|scripts|scenes.save`) normalise legacy keys, run `validate_config`
+  and throw HA's messages before anything is written, scan actions with `scanActions`, journal the
+  prior config, POST to `/api/config/<domain>/config/<id>` and resolve the entity id from the entity
+  registry (`unique_id` = config id).
+- **Flows** (`integrations.setup|step|options|reconfigure`, `system.fixRepair`) return
+  `{flowId, kind, type, step, fields, errors, description, url?}`; `step` probes config, options
+  then repair endpoints unless `kind` is given. Flow input is never journaled.
+- **Journal**: every writer records `{kind, target, action, before, after, summary, revertible}`;
+  `changes.revert` dispatches on `kind` (`changes.ts`) and journals the revert itself.
+- **Restart** only through `system.restart()`, which refuses when `check_config` is invalid.
+- **Unverified payloads** (confirm against a live instance): `integration/descriptions`,
+  `system_health/info`, device/area/floor/label/category registry fields, `recorder/*`,
+  `logbook`, and the Supervisor `/addons` vs `/apps` endpoint naming (`supervisorApps` tries both).
 
 ### Jinja templates
 
@@ -142,6 +182,8 @@ comprehension.
   HA user for the Expose list to be readable.
 - `MCP_AUTH_TOKEN` is a Secrets Store binding to `home-assistant-mcp-token`, same store.
 - `LOADER` is a `worker_loaders` binding for the Dynamic Worker sandbox (Workers Paid plan).
+- `JOURNAL` is a D1 binding (`home-assistant-mcp-journal`); `npm run deploy` applies `migrations/` first.
+  Create the database and put its id in `wrangler.jsonc`.
 - `HA_ASSISTANT` is an optional `vars` entry naming the assistant whose Expose list to use; it
   defaults to `conversation` (the others are `cloud.alexa` and `cloud.google_assistant`).
 - `worker-configuration.d.ts` is generated by `npm run types`; rerun it after editing `wrangler.jsonc`.
@@ -156,6 +198,8 @@ Vitest with `environment: "node"`; `globalThis.fetch` is mocked via `vi.spyOn`, 
 instance is needed. `test/ha-api.test.ts` drives the WebSocket handshake against a fake socket and
 covers the REST wrapper, `test/catalog.test.ts` exercises filtering, exposure fallback, caching and
 name resolution against a stub client, `test/host.test.ts` covers the `ha.*` functions,
-`test/guard.test.ts` the deny/allow matrix, `test/spec.test.ts` `buildSpec`, `test/auth.test.ts`
+`test/guard.test.ts` the deny/allow matrix (services, requests, WebSocket, `scanActions`),
+`test/ws.test.ts` `HaSocket`, `test/journal.test.ts` the journals, `test/api/*.test.ts` the namespaces
+against a stub `Session` (`test/fakes.ts`), `test/docs.test.ts` the manifest, `test/spec.test.ts` `buildSpec`, `test/auth.test.ts`
 the bearer check and `test/format.test.ts` the pure helpers. The sandbox and MCP layer
 (`src/server.ts`) need workerd and are not unit-tested.

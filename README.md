@@ -3,15 +3,17 @@
 An [MCP](https://modelcontextprotocol.io) server that exposes a Home
 Assistant instance to a model, running on Cloudflare Workers. Point an MCP
 client (Claude, etc.) at the deployed endpoint and it can read entity states,
-call services, run scripts and automations, read history and send commands to
-phones via the HA companion app — all against your own Home Assistant
-instance.
+call services, run scripts and automations and read history — and administer
+the instance: author and debug automations, add integrations (core and HACS),
+read logs and traces, tidy the registries, manage helpers, dashboards, updates
+and apps, with an undo journal for configuration changes.
 
 The server has two tools, `search` and `execute`. The model writes a
 JavaScript async arrow function and the server runs it in a sandboxed
 [Dynamic Worker](https://developers.cloudflare.com/workers/runtime-apis/bindings/worker-loader/):
 `search` against a `spec` object (services with their fields, entities, areas,
-phone commands), `execute` against a typed `ha` API. A whole turn — resolve,
+an inventory, the signatures of every `ha.*` function and workflow guides),
+`execute` against a typed `ha` API. A whole turn — resolve,
 call, read back, history — fits in one execution, and the Home Assistant token
 never enters the sandbox.
 
@@ -26,6 +28,8 @@ MCP client ─► MCP portal ─Bearer─► Worker /mcp (stateless MCP handler)
                                       ├─ buildSpec() ──► spec JSON embedded in the sandbox code
                                       ├─ ha.* host functions ◄─RPC─ Dynamic Worker sandbox (no outbound network)
                                       └─ EntityCatalog ─► HomeAssistantClient ─► HA REST API + /api/websocket
+                                      ├─ HaSocket (one WebSocket per execute call, multiplexed)
+                                      └─ Journal ─► D1 (undo log)
 ```
 
 `EntityCatalog` joins entity states to their area and floor, narrows them to
@@ -54,23 +58,57 @@ flag, so unexposed ones (automations, scripts, diagnostics) are one filter away.
 ### Caching
 
 States are cached for 3 seconds and invalidated the moment a service call
-changes something, while the area registry, the Expose list, the service
-catalogue and the instance config are cached for 10 minutes. The cache lives
+changes something, config entries for 30 seconds, the integration index and
+flow translations for an hour, and the area registry, the Expose list, the
+service catalogue and the instance config for 10 minutes. Registry writes clear
+the lot. The cache lives
 per Worker isolate, so a burst of calls costs one request to Home Assistant.
 
 ### Safety guard
 
-`homeassistant.stop`, `homeassistant.restart` and the `hassio` domain are
-blocked, `ha.request()` only reaches `/api/` (not `/api/websocket` or
-`/api/hassio*`), is GET-only under `/api/config`, `/api/states/*` and `/api/events/*`, and
-cannot reach blocked services through the raw `/api/services/...` path.
+`homeassistant.stop` and `homeassistant.restart` are blocked as service calls
+(`ha.system.restart()` restarts after a passing `check_config`), `hassio`
+services are limited to app start/stop/restart, and `update.install` must name
+its entities and never targets Core, the Operating System or the Supervisor.
+`ha.request()` only reaches `/api/` (not `/api/websocket` or `/api/hassio*`), is
+GET-only under `/api/config`, `/api/states/*` and `/api/events/*`, and cannot
+reach blocked services through the raw `/api/services/...` path. The raw
+`ha.ws()` command refuses `auth/*`, `config/auth*`, `backup/restore|delete`,
+`fire_event`, Core/OS updates and any Supervisor call outside a read-only list
+plus app start/stop/restart/update. Automation and script configs are scanned
+for denied services before they are saved.
+
+### Undo journal
+
+Writes to automations, scripts, scenes, blueprints, dashboards, helpers,
+registries, assistant exposure and HACS downloads record their before and after
+state in a D1 database (`JOURNAL`). `ha.changes.list()` shows them and
+`ha.changes.revert(id)` restores the earlier state. Integration and entity
+removal, restarts, updates and blueprint removal are recorded as not
+revertible. Config-flow input (passwords) is never stored.
 
 ## Tools
 
 | Tool | Description |
 |---|---|
-| `search` | Run code against `spec`: `services[domain][service]` (fields, selectors, targets), `entities`, `areas`, `phoneCommands`, `api`, `config`, `exposure` |
-| `execute` | Run code against `ha`: `states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`, `phoneCommand` |
+| `search` | Run code against `spec`: `services[domain][service]` (fields, selectors, targets), `entities`, `areas`, `inventory`, `docs` (signature of every `ha.*` function), `guides`, `ws`, `api`, `config`, `exposure` |
+| `execute` | Run code against `ha`: `states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`, `find`, `related`, `audit`, `ws`, `wsCollect`, plus the namespaces below |
+
+| Namespace | Purpose |
+|---|---|
+| `ha.automations`, `ha.scripts`, `ha.scenes` | list, get, save (validated, journaled), remove, enable/disable/trigger/run, traces, related |
+| `ha.blueprints` | list, import from a URL, remove, expand into a config |
+| `ha.dev` | validate, test conditions, run actions, watch triggers, check config, reload |
+| `ha.integrations` | search, set up and reconfigure through config flows, reload, enable, disable, remove, diagnostics, log levels |
+| `ha.hacs` | list, add, download, remove, releases |
+| `ha.updates` | list, release notes, install, skip |
+| `ha.logs` | error log, raw Supervisor logs, logbook, log levels |
+| `ha.registry` | entities, devices, areas, floors, labels, categories; assistant exposure; orphans |
+| `ha.helpers` | input_*, counter, timer, schedule, zone, person, tag and flow helpers |
+| `ha.dashboards` | list, get, save, create, remove, resources |
+| `ha.system` | info, health, repairs, restart, backups, recorder, statistics |
+| `ha.apps` | list, info, logs, start, stop, restart, update |
+| `ha.changes` | list, get, revert |
 
 ```js
 // search: fields of the climate services
@@ -95,6 +133,10 @@ rather than guessing.
 ```bash
 npm install
 ```
+
+The undo journal is a D1 database: create `home-assistant-mcp-journal` and put
+its id in `wrangler.jsonc` under `d1_databases`. `npm run deploy` applies
+`migrations/` to it before deploying.
 
 `HA_URL` is set in `wrangler.jsonc` under `vars` — point it at your own Home
 Assistant instance before deploying. `HA_ASSISTANT` is optional and names the
@@ -149,7 +191,7 @@ Assistant instance is required to run them.
 ## Deploy
 
 ```bash
-npm run deploy
+npm run deploy   # d1 migrations apply, then wrangler deploy
 ```
 
 Or connect this repository to a Cloudflare Worker for git-based deploys.

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { HaApiError, HomeAssistantClient } from "../src/ha/api";
 import type { HaState } from "../src/types";
+import { FakeWebSocket, mockSocket } from "./fakes";
 
 const BASE_URL = "https://ha.example.com";
 const TOKEN = "test-token";
@@ -13,49 +14,6 @@ function makeState(entity_id: string, state = "on", attributes: Record<string, u
     last_changed: "2026-01-01T00:00:00+00:00",
     last_updated: "2026-01-01T00:00:00+00:00",
   };
-}
-
-/** Drives the Home Assistant WebSocket handshake against the client's listeners. */
-class FakeWebSocket {
-  readonly sent: string[] = [];
-  closed = false;
-  private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
-
-  constructor(private readonly onCommand: (msg: Record<string, unknown>) => unknown) {}
-
-  accept(): void {
-    this.deliver({ type: "auth_required" });
-  }
-
-  addEventListener(type: string, fn: (event: unknown) => void): void {
-    const bucket = this.listeners.get(type) ?? [];
-    bucket.push(fn);
-    this.listeners.set(type, bucket);
-  }
-
-  send(data: string): void {
-    this.sent.push(data);
-    const reply = this.onCommand(JSON.parse(data) as Record<string, unknown>);
-    if (reply !== undefined) this.deliver(reply);
-  }
-
-  close(): void {
-    this.closed = true;
-  }
-
-  emit(type: string, event: unknown): void {
-    for (const fn of this.listeners.get(type) ?? []) fn(event);
-  }
-
-  private deliver(payload: unknown): void {
-    queueMicrotask(() => this.emit("message", { data: JSON.stringify(payload) }));
-  }
-}
-
-function mockSocket(ws: FakeWebSocket) {
-  return vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce({ status: 101, webSocket: ws } as unknown as Response);
 }
 
 describe("HomeAssistantClient", () => {

@@ -13,17 +13,21 @@ interface SpecEntity {
   device_class?: string; unit?: string;
 }
 interface SpecArea { area_id: string; name: string; floor: string | null; exposed: number; total: number }
-interface PhoneCommand {
-  command: string; description: string;
-  params: { name: string; type: "string" | "number" | "boolean"; required: boolean; description: string; example?: unknown }[];
-}
+interface SpecItem { entity_id: string; id: string | null; alias: string; state: string; last_triggered: string | null }
+interface DocEntry { signature: string; doc: string; write: boolean }
 interface Spec {
   services: Record<string, Record<string, SpecService>>;   // services[domain][service]
   entities: SpecEntity[];                                  // every entity, with an exposed flag
   areas: SpecArea[];
-  phoneCommands: { usage: string; commands: PhoneCommand[] };
+  docs: Record<string, { summary: string; fns: Record<string, DocEntry> }>;  // docs.automations.fns.save.signature ...
+  guides: Record<string, string>;                          // short recipes: createAutomation, debugAutomation, addIntegration, ...
+  ws: { type: string; params: string; note: string }[];    // notable WebSocket commands for ha.ws
+  inventory: {
+    integrations: { entry_id: string; domain: string; title: string; state: string }[];
+    automations: SpecItem[]; scripts: SpecItem[]; scenes: SpecItem[];
+  };
   api: { method: string; path: string; description: string }[];  // REST endpoints for ha.request
-  config: { time_zone?: string; unit_system?: Record<string, string>; version?: string; location_name?: string };
+  config: { time_zone?: string; unit_system?: Record<string, string>; version?: string; location_name?: string; state?: string; safe_mode?: boolean; recovery_mode?: boolean };
   exposure: { source: "expose" | "defaults"; note: string | null };
 }
 declare const spec: Spec;
@@ -69,6 +73,12 @@ declare const ha: {
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string;   // path starts with /api/
     query?: Record<string, string | number | boolean | undefined>; body?: unknown;
   }): Promise<unknown>;
-  phoneCommand(device: string, command: string, data?: Record<string, unknown>): Promise<{ sent: string; to: string }>;
+
+  // Everything beyond the entity basics is under namespaces; signatures are in spec.docs.<namespace>.fns.
+  find(query: string): Promise<{ entities: unknown[]; areas: unknown[]; services: unknown[]; integrations: unknown[] }>;
+  related(kind: string, id: string): Promise<Record<string, string[]>>;
+  audit(): Promise<{ generated: string; summary: Record<string, number>; findings: { severity: "error" | "warning" | "info"; kind: string; target: string; message: string; hint: string }[] }>;
+  ws(type: string, payload?: Record<string, unknown>): Promise<unknown>;            // raw WebSocket command, guarded
+  wsCollect(type: string, payload?: Record<string, unknown>, opts?: { seconds?: number; max?: number }): Promise<unknown[]>;
 };
 `;

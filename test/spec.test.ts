@@ -54,7 +54,10 @@ describe("buildSpec", () => {
     expect(spec.areas).toEqual([{ area_id: "kitchen", name: "Kitchen", floor: "Ground", total: 1, exposed: 1 }]);
     expect(spec.config.time_zone).toBe("Europe/Copenhagen");
     expect(spec.exposure.source).toBe("expose");
-    expect(spec.phoneCommands.commands.length).toBeGreaterThan(0);
+    expect(spec.docs["automations"]!.fns["save"]!.signature).toContain("save(");
+    expect(Object.keys(spec.guides)).toContain("createAutomation");
+    expect(spec.inventory.automations).toEqual([]);
+    expect(spec.api.some((e) => e.path === "/api/error_log")).toBe(false);
     expect(spec.api.some((e) => e.path === "/api/template")).toBe(true);
   });
 });
