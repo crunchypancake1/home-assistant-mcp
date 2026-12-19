@@ -131,6 +131,53 @@ function assertRequestAllowed(method: string, rawPath: string): void {
   }
 }
 
+const READ_WS_TYPES = new Set([
+  "get_states", "get_config", "get_services", "search/related", "logbook/get_events", "history/history_during_period",
+  "recorder/info", "recorder/statistics_during_period", "recorder/validate_statistics", "homeassistant/expose_entity/list",
+  "logger/log_info", "manifest/get", "integration/descriptions", "update/release_notes", "validate_config", "test_condition",
+  "hacs/repository/info", "hacs/repository/releases", "hacs/repositories/list", "hacs/info",
+  "trace/list", "trace/get", "trace/contexts", "system_log/list", "config_entries/flow/progress",
+  "config/entity_registry/get_entries", "blueprint/substitute", "extract_from_target",
+  "get_triggers_for_target", "get_conditions_for_target", "get_services_for_target",
+  "lovelace/config", "lovelace/info", "lovelace/resources", "diagnostics/list", "integration/setup_info", "backup/info", "backup/details",
+  "repairs/list_issues", "system_health/info", "subscribe_trigger", "subscribe_events", "render_template",
+]);
+const READ_WS_SUFFIX = /^[a-z0-9_]+(\/[a-z0-9_]+)*\/(list|get)$/;
+
+export type ReadGuardedAction =
+  | { kind: "service"; domain: string; service: string; returnResponse: boolean; response: { optional?: boolean } | undefined }
+  | { kind: "request"; method: string; path: string }
+  | { kind: "ws"; type: string; payload?: Record<string, unknown> };
+
+const USE_EXECUTE_WRITE = "use execute_write.";
+
+function assertReadServiceAllowed(domain: string, service: string, returnResponse: boolean, response: { optional?: boolean } | undefined): void {
+  const name = `${domain.trim().toLowerCase()}.${service.trim().toLowerCase()}`;
+  if (response?.optional !== false) deny(`service ${name} can change Home Assistant; ${USE_EXECUTE_WRITE}`);
+  if (!returnResponse) deny(`service ${name} only returns data; call it with { returnResponse: true }.`);
+}
+
+function assertReadWsAllowed(type: string, payload: Record<string, unknown> | undefined): void {
+  const t = type.trim().toLowerCase();
+  if (t === "supervisor/api") {
+    const method = String(payload?.["method"] ?? "get").toLowerCase();
+    const endpoint = String(payload?.["endpoint"] ?? "");
+    if (method !== "get" || !SUPERVISOR_GET.some((re) => re.test(endpoint))) {
+      deny(`supervisor/api ${method.toUpperCase()} ${endpoint} changes Home Assistant or is not available; ${USE_EXECUTE_WRITE}`);
+    }
+    return;
+  }
+  if (!READ_WS_TYPES.has(t) && !READ_WS_SUFFIX.test(t)) {
+    deny(`WebSocket command ${t} is not known to be read-only; ${USE_EXECUTE_WRITE}`);
+  }
+}
+
+export function assertReadAllowed(action: ReadGuardedAction): void {
+  if (action.kind === "service") assertReadServiceAllowed(action.domain, action.service, action.returnResponse, action.response);
+  else if (action.kind === "ws") assertReadWsAllowed(action.type, action.payload);
+  else if (action.method.toUpperCase() !== "GET") deny(`${action.method.toUpperCase()} ${action.path} can change Home Assistant; ${USE_EXECUTE_WRITE}`);
+}
+
 /** Throws a readable error when a service call, raw request or WebSocket command is outside what the server permits. */
 export function assertAllowed(action: GuardedAction): void {
   if (action.kind === "service") assertServiceAllowed(action.domain, action.service, action.data);

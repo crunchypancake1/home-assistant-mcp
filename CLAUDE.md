@@ -17,16 +17,16 @@ Run a single test file: `npx vitest run test/catalog.test.ts`
 
 ## Architecture
 
-This is a **Cloudflare Workers MCP server** with two tools, `search` and `execute`. The calling
+This is a **Cloudflare Workers MCP server** with three tools, `search`, `execute` and `execute_write`. The calling
 model writes a JavaScript async arrow function; `search` runs it against a `spec` object
-(services, entities, areas, ...) and `execute` runs it against an `ha` API (entity basics plus administration namespaces), both inside a
+(services, entities, areas, ...); `execute` (read-only) and `execute_write` run it against an `ha` API (entity basics plus administration namespaces), all inside a
 sandboxed Dynamic Worker (`@cloudflare/codemode`'s `DynamicWorkerExecutor`, `LOADER` binding, no
 outbound network). The HA token never enters the sandbox: `ha.*` calls are RPC'd back to the host.
 The MCP layer is stateless (`createMcpHandler` from `agents/mcp/server`, MCP SDK v2).
 
 ```
 MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHandler, stateless)
-                                              │  tools: search, execute
+                                              │  tools: search, execute (read), execute_write
                                               ├─ buildSpec()  ──► spec JSON embedded in sandbox code
                                               ├─ host fns (ha.*) ◄─RPC─ Dynamic Worker sandbox (LOADER, no outbound)
                                               ├─ Session (per execute): HaSocket (WebSocket) + Journal (D1)
@@ -35,11 +35,12 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
 
 ### Key components
 
-- **`src/index.ts`** — Worker entry. Checks the bearer token on `/mcp`, then hands off to the handler.
+- **`src/index.ts`** — Worker entry. Checks the bearer token on `/mcp`, then hands off to the handler. The handler accepts the hostnames `ha-mcp.crunchypancake.com` (custom domain) and `home.crunchypancake.com` (route).
 - **`src/auth.ts`** — `isAuthorized`: compares SHA-256 digests of the presented and expected token.
-- **`src/server.ts`** — `createServer()`: the `McpServer` with `search`/`execute`, their descriptions
-  (TS types of `spec` and `ha`, the namespace index, examples), the executor (60 s timeout), result
-  truncation, and the per-call `Session` (closed in `finally`). `execute` is `destructiveHint: true`.
+- **`src/server.ts`** — `createServer()`: the `McpServer` with `search`/`execute`/`execute_write`, their descriptions
+  (TS types of `spec` and `ha`, the namespace index with write functions marked, examples), the executor (60 s timeout), result
+  truncation, and the per-call `Session` (closed in `finally`). `execute` is `readOnlyHint: true` and builds the host API in
+  read mode; `execute_write` is `destructiveHint: true` and builds it in write mode; its description points to `execute` for types.
   The only module that imports `cloudflare:workers` and `@cloudflare/codemode`, so tests never load it.
 - **`src/codemode/spec.ts`** — `buildSpec(catalog)`: services with fields/selectors/targets, all
   entities with an `exposed` flag, areas, `docs` (from the manifest), `guides`, `ws` catalog,
@@ -49,7 +50,7 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
   (`states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`).
 - **`src/codemode/api/`** — the host-API manifest. Each namespace file exports
   `{ summary, fns: { name: { signature, doc, write, run(session, ...args) } } }`. `index.ts` derives
-  from it the flat sandbox functions (`automations_save`), the prelude that assembles
+  from it, for a `mode` of `read` or `write` (`buildHostApi(session, mode)`), the flat sandbox functions (`automations_save`), the prelude that assembles
   `ha.automations.save`, `spec.docs` and the execute-description namespace index, so docs cannot
   drift from the code. `core.ts` holds the top-level fns (entity basics, `find`, `related`, `audit`,
   `ws`, `wsCollect`); `automations|scripts|scenes` share `config-items.ts` (config editor, validation,
@@ -72,6 +73,12 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
   plus app start/stop/restart/update. `scanActions` walks automation/script configs for denied
   `action`/`service` strings (templated names cannot be checked). Runs inside `callService`, `request`,
   `ha.ws`/`wsCollect`, the config writers and `dev.runActions`.
+  `assertReadAllowed` is the additional read-mode check: `callService` only for response-only services (service
+  catalogue `response.optional === false`) with `returnResponse: true`, `request` GET only, `ws`/`wsCollect` only for
+  an allowlist of read-only types (exact names plus `*/list` and `*/get`), `supervisor/api` only GET on `SUPERVISOR_GET`.
+- **`src/ha/fetcher.ts`** — `HaFetcher` (`Pick<Fetcher, "fetch">`) and `globalFetcher`. `HomeAssistantClient` and
+  `HaSocket` take one instead of calling global `fetch`; `getContext` chooses it, so switching to a Workers VPC
+  Service binding (`env.HA`) is a one-line change there plus a `wrangler.jsonc` entry.
 - **`src/ha/catalog.ts`** — `EntityCatalog`: the queryable view of the house. Joins states to areas
   and floors, narrows them to the exposed set, resolves friendly names to entity IDs, and owns every
   cache. Holds no Workers-runtime imports, so tests can exercise it directly.
@@ -175,7 +182,7 @@ comprehension.
 
 ### Runtime environment
 
-- `HA_URL` is a `vars` entry in `wrangler.jsonc` (`https://home.crunchypancake.com`).
+- `HA_URL` is a `vars` entry in `wrangler.jsonc` (`https://home.crunchypancake.com`), reached through the global-`fetch` fetcher for now.
 - `HA_TOKEN` is a Secrets Store binding (`secrets_store_secrets`), pointing at the
   `home-assistant-token` secret. It's an async binding — read via `await env.HA_TOKEN.get()` (in
   `getContext`), not a plain string like a `vars` entry. It must belong to an **admin**
@@ -187,18 +194,19 @@ comprehension.
 - `HA_ASSISTANT` is an optional `vars` entry naming the assistant whose Expose list to use; it
   defaults to `conversation` (the others are `cloud.alexa` and `cloud.google_assistant`).
 - `worker-configuration.d.ts` is generated by `npm run types`; rerun it after editing `wrangler.jsonc`.
-- Route: `home.crunchypancake.com/mcp` (zone `crunchypancake.com`). The Worker's own subrequests to
+- Routes: the custom domain `ha-mcp.crunchypancake.com` and, until the portal is repointed, `home.crunchypancake.com/mcp` (zone `crunchypancake.com`). The Worker's own subrequests to
   `/api/*` on that same hostname fall through to Home Assistant, since the route is path-scoped.
 - The MCP portal can apply its own Code Mode; connect without `?codemode=search_and_execute` to
   avoid nested sandboxes.
 
 ### Tests
 
-Vitest with `environment: "node"`; `globalThis.fetch` is mocked via `vi.spyOn`, so no live HA
-instance is needed. `test/ha-api.test.ts` drives the WebSocket handshake against a fake socket and
+Vitest with `environment: "node"`; `HomeAssistantClient` and `HaSocket` get a fake fetcher
+(`fakeFetcher` in `test/fakes.ts`), so no live HA instance is needed. `test/ha-api.test.ts` drives the WebSocket handshake against a fake socket and
 covers the REST wrapper, `test/catalog.test.ts` exercises filtering, exposure fallback, caching and
 name resolution against a stub client, `test/host.test.ts` covers the `ha.*` functions,
-`test/guard.test.ts` the deny/allow matrix (services, requests, WebSocket, `scanActions`),
+`test/guard.test.ts` the deny/allow matrix (services, requests, WebSocket, `scanActions`, `assertReadAllowed`),
+`test/read-mode.test.ts` the read-mode host API (snapshot of the `write: false` functions, write stubs, escape hatches),
 `test/ws.test.ts` `HaSocket`, `test/journal.test.ts` the journals, `test/api/*.test.ts` the namespaces
 against a stub `Session` (`test/fakes.ts`), `test/docs.test.ts` the manifest, `test/spec.test.ts` `buildSpec`, `test/auth.test.ts`
 the bearer check and `test/format.test.ts` the pure helpers. The sandbox and MCP layer

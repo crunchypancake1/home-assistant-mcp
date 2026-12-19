@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { HaApiError, HomeAssistantClient } from "../src/ha/api";
 import type { HaState } from "../src/types";
-import { FakeWebSocket, mockSocket } from "./fakes";
+import { FakeWebSocket, fakeFetcher, mockSocket } from "./fakes";
 
 const BASE_URL = "https://ha.example.com";
 const TOKEN = "test-token";
@@ -18,16 +18,16 @@ function makeState(entity_id: string, state = "on", attributes: Record<string, u
 
 describe("HomeAssistantClient", () => {
   let client: HomeAssistantClient;
+  let http: ReturnType<typeof fakeFetcher>;
 
   beforeEach(() => {
-    client = new HomeAssistantClient(BASE_URL, TOKEN);
-    vi.restoreAllMocks();
+    http = fakeFetcher();
+    client = new HomeAssistantClient(BASE_URL, TOKEN, http.fetcher);
   });
 
   describe("getStates", () => {
     it("fetches every state with the bearer token", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
+      const spy = http.fetch
         .mockResolvedValueOnce(
           new Response(JSON.stringify([makeState("light.living"), makeState("update.hacs")]), { status: 200 }),
         );
@@ -42,22 +42,21 @@ describe("HomeAssistantClient", () => {
     });
 
     it("puts HA's response body into the error message", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      http.fetch.mockResolvedValueOnce(
         new Response("401: Unauthorized", { status: 401 }),
       );
       await expect(client.getStates()).rejects.toThrow(/401 .*401: Unauthorized/);
     });
 
     it("throws HaApiError carrying the status", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("nope", { status: 403 }));
+      http.fetch.mockResolvedValueOnce(new Response("nope", { status: 403 }));
       await expect(client.getStates()).rejects.toBeInstanceOf(HaApiError);
     });
   });
 
   describe("callService", () => {
     it("posts the payload and returns the affected states", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
+      const spy = http.fetch
         .mockResolvedValueOnce(new Response(JSON.stringify([makeState("light.a")]), { status: 200 }));
 
       const affected = await client.callService("light", "turn_on", { entity_id: "light.a" });
@@ -71,7 +70,7 @@ describe("HomeAssistantClient", () => {
     });
 
     it("asks for the service response and unwraps it", async () => {
-      const spy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      const spy = http.fetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({ changed_states: [], service_response: { "weather.home": { forecast: [] } } }),
           { status: 200 },
@@ -85,7 +84,7 @@ describe("HomeAssistantClient", () => {
     });
 
     it("tolerates a non-array response body", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      http.fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({ ok: true }), { status: 200 }),
       );
       expect((await client.callService("script", "turn_on")).changed).toEqual([]);
@@ -94,15 +93,14 @@ describe("HomeAssistantClient", () => {
 
   describe("getServices and getConfig", () => {
     it("reads the service catalogue", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
+      const spy = http.fetch
         .mockResolvedValueOnce(new Response(JSON.stringify([{ domain: "light", services: {} }]), { status: 200 }));
       expect(await client.getServices()).toEqual([{ domain: "light", services: {} }]);
       expect(spy.mock.calls[0]![0]).toBe("https://ha.example.com/api/services");
     });
 
     it("reads the config", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      http.fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({ time_zone: "Europe/Copenhagen" }), { status: 200 }),
       );
       expect((await client.getConfig()).time_zone).toBe("Europe/Copenhagen");
@@ -111,8 +109,7 @@ describe("HomeAssistantClient", () => {
 
   describe("raw", () => {
     it("builds the query string and parses JSON", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
+      const spy = http.fetch
         .mockResolvedValueOnce(
           new Response(JSON.stringify([1]), { status: 200, headers: { "content-type": "application/json" } }),
         );
@@ -122,8 +119,7 @@ describe("HomeAssistantClient", () => {
     });
 
     it("returns text for non-JSON bodies and sends a JSON body on POST", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
+      const spy = http.fetch
         .mockResolvedValueOnce(new Response("hello", { status: 200, headers: { "content-type": "text/plain" } }));
       const out = await client.raw({ method: "POST", path: "/api/template", body: { template: "x" } });
       expect(out).toBe("hello");
@@ -133,8 +129,7 @@ describe("HomeAssistantClient", () => {
 
   describe("getHistory", () => {
     it("asks for every entity in one minimal-response request", async () => {
-      const spy = vi
-        .spyOn(globalThis, "fetch")
+      const spy = http.fetch
         .mockResolvedValueOnce(new Response(JSON.stringify([[{ state: "on", last_changed: "x" }]]), { status: 200 }));
 
       const series = await client.getHistory(["light.a", "light.b"], { hours: 12 });
@@ -149,7 +144,7 @@ describe("HomeAssistantClient", () => {
 
   describe("getRegistry", () => {
     it("renders one template and normalises the result", async () => {
-      const spy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      const spy = http.fetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
             areas: [
@@ -175,7 +170,7 @@ describe("HomeAssistantClient", () => {
     });
 
     it("reports a template rendering error rather than crashing on the body", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      http.fetch.mockResolvedValueOnce(
         new Response("UndefinedError: 'areas' is undefined", { status: 200 }),
       );
       await expect(client.getRegistry()).rejects.toThrow(/HA template error/);
@@ -199,7 +194,7 @@ describe("HomeAssistantClient", () => {
           },
         };
       });
-      mockSocket(ws);
+      mockSocket(http.fetch, ws);
 
       const exposed = await client.listExposedEntities("conversation");
 
@@ -210,7 +205,7 @@ describe("HomeAssistantClient", () => {
     });
 
     it("rejects when the command is refused", async () => {
-      mockSocket(
+      mockSocket(http.fetch, 
         new FakeWebSocket((msg) =>
           msg["type"] === "auth"
             ? { type: "auth_ok" }
@@ -221,12 +216,12 @@ describe("HomeAssistantClient", () => {
     });
 
     it("rejects when auth is refused", async () => {
-      mockSocket(new FakeWebSocket(() => ({ type: "auth_invalid" })));
+      mockSocket(http.fetch, new FakeWebSocket(() => ({ type: "auth_invalid" })));
       await expect(client.listExposedEntities("conversation")).rejects.toThrow(/auth rejected/);
     });
 
     it("rejects when the upgrade is refused", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      http.fetch.mockResolvedValueOnce(
         { status: 400, webSocket: null } as unknown as Response,
       );
       await expect(client.listExposedEntities("conversation")).rejects.toThrow(/handshake refused/);

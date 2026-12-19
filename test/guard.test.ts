@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { assertAllowed } from "../src/ha/guard";
+import { assertAllowed, assertReadAllowed, type ReadGuardedAction } from "../src/ha/guard";
 
 const service = (domain: string, svc: string) => () => assertAllowed({ kind: "service", domain, service: svc });
 const request = (method: string, path: string) => () => assertAllowed({ kind: "request", method, path });
@@ -109,5 +109,61 @@ describe("scanActions", () => {
     expect(() => scanActions([{ choose: [{ sequence: [{ service: "homeassistant.restart" }] }] }])).toThrow(/Blocked/);
     expect(() => scanActions({ actions: [{ if: [], then: [{ action: "hassio.host_shutdown" }] }] })).toThrow(/Blocked/);
     expect(() => scanActions([{ action: "light.turn_on", target: { entity_id: "light.a" } }])).not.toThrow();
+  });
+});
+
+describe("assertReadAllowed", () => {
+  const read = (action: ReadGuardedAction) => () => assertReadAllowed(action);
+  const ws = (type: string, payload?: Record<string, unknown>) => read({ kind: "ws", type, payload });
+  const svc = (response: { optional?: boolean } | undefined, returnResponse: boolean) =>
+    read({ kind: "service", domain: "weather", service: "get_forecasts", returnResponse, response });
+
+  it("accepts a response-only service called with returnResponse", () => {
+    expect(svc({ optional: false }, true)).not.toThrow();
+  });
+
+  it("refuses services that are not response-only or are called without returnResponse", () => {
+    expect(svc(undefined, true)).toThrow(/execute_write/);
+    expect(svc({ optional: true }, true)).toThrow(/execute_write/);
+    expect(svc({}, true)).toThrow(/execute_write/);
+    expect(svc({ optional: false }, false)).toThrow(/returnResponse/);
+  });
+
+  it("accepts GET requests only", () => {
+    expect(read({ kind: "request", method: "get", path: "/api/states" })).not.toThrow();
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(read({ kind: "request", method, path: "/api/template" })).toThrow(/execute_write/);
+    }
+  });
+
+  it("accepts read-only WebSocket commands", () => {
+    for (const type of [
+      "get_states", "get_config", "get_services", "config/entity_registry/list", "config/area_registry/list",
+      "blueprint/list", "trace/get", "search/related", "logbook/get_events", "history/history_during_period",
+      "recorder/info", "recorder/statistics_during_period", "recorder/validate_statistics",
+      "homeassistant/expose_entity/list", "logger/log_info", "manifest/get", "integration/descriptions",
+      "update/release_notes", "validate_config", "test_condition", "hacs/repository/info", "hacs/repository/releases",
+      "input_boolean/list", "lovelace/dashboards/list", "lovelace/config", "lovelace/resources",
+    ]) {
+      expect(ws(type), type).not.toThrow();
+    }
+  });
+
+  it("refuses WebSocket commands that change something", () => {
+    for (const type of [
+      "call_service", "execute_script", "fire_event", "config/entity_registry/update", "config/area_registry/create",
+      "config/area_registry/delete", "homeassistant/expose_entity", "lovelace/config/save", "config_entries/disable",
+      "backup/generate_with_automatic_settings", "hacs/repository/download", "logger/integration_log_level",
+      "recorder/clear_statistics", "config/entity_registry/list/../update", "listing", "x/list/extra",
+    ]) {
+      expect(ws(type), type).toThrow(/execute_write/);
+    }
+  });
+
+  it("limits supervisor/api to GET on the read endpoints", () => {
+    expect(ws("supervisor/api", { endpoint: "/addons", method: "get" })).not.toThrow();
+    expect(ws("supervisor/api", { endpoint: "/addons/core_ssh/info" })).not.toThrow();
+    expect(ws("supervisor/api", { endpoint: "/addons/core_ssh/start", method: "post" })).toThrow(/execute_write/);
+    expect(ws("supervisor/api", { endpoint: "/host/reboot", method: "get" })).toThrow(/execute_write/);
   });
 });

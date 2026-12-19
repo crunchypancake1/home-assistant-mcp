@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { EntityCatalog } from "../src/ha/catalog";
 import type { HomeAssistantClient } from "../src/ha/api";
+import type { HaFetcher } from "../src/ha/fetcher";
 import { buildSession, type Session, type WsLike } from "../src/ha/session";
 import { MemoryJournal } from "../src/journal";
 
@@ -41,10 +42,13 @@ export class FakeWebSocket {
   }
 }
 
-export function mockSocket(ws: FakeWebSocket) {
-  return vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce({ status: 101, webSocket: ws } as unknown as Response);
+export function fakeFetcher() {
+  const fetch = vi.fn<HaFetcher["fetch"]>();
+  return { fetcher: { fetch } satisfies HaFetcher, fetch };
+}
+
+export function mockSocket(fetch: ReturnType<typeof fakeFetcher>["fetch"], ws: FakeWebSocket) {
+  return fetch.mockResolvedValueOnce({ status: 101, webSocket: ws } as unknown as Response);
 }
 
 const now = "2026-01-01T00:00:00+00:00";

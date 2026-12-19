@@ -8,6 +8,7 @@ export interface ApiFn {
   doc: string;
   /** True when the call changes Home Assistant. */
   write: boolean;
+  readGuard?: (session: Session, ...args: any[]) => void | Promise<void>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   run: (session: Session, ...args: any[]) => Promise<unknown>;
 }
@@ -23,6 +24,7 @@ export function api(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   run: (session: Session, ...args: any[]) => Promise<unknown>,
   write = false,
+  readGuard?: ApiFn["readGuard"],
 ): ApiFn {
-  return { signature, doc, write, run };
+  return { signature, doc, write, run, ...(readGuard ? { readGuard } : {}) };
 }
