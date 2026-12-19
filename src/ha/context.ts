@@ -9,11 +9,7 @@ export interface HaContext {
   catalog: EntityCatalog;
 }
 
-export interface HaEnv {
-  HA_URL: string;
-  HA_TOKEN: { get(): Promise<string> };
-  HA_ASSISTANT?: string;
-}
+export type HaEnv = Pick<Env, "HA_URL" | "HA_TOKEN"> & { HA_ASSISTANT?: string };
 
 // One catalog per isolate, so its caches span requests.
 let current: { key: string; context: HaContext } | null = null;

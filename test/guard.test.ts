@@ -129,6 +129,18 @@ describe("assertReadAllowed", () => {
     expect(svc({ optional: false }, false)).toThrow(/returnResponse/);
   });
 
+  it("refuses response-only services that act in the house", () => {
+    for (const [domain, service] of [["assist_satellite", "ask_question"], ["ai_task", "generate_image"]] as [string, string][]) {
+      expect(read({ kind: "service", domain, service, returnResponse: true, response: { optional: false } })).toThrow(/execute_write/);
+    }
+  });
+
+  it("reports calls blocked in every mode as blocked", () => {
+    expect(ws("auth/current_user_token")).toThrow(/^Blocked:/);
+    expect(read({ kind: "request", method: "POST", path: "/api/hassio/x" })).toThrow(/^Blocked:/);
+    expect(read({ kind: "service", domain: "homeassistant", service: "restart", returnResponse: true, response: { optional: false } })).toThrow(/^Blocked:/);
+  });
+
   it("accepts GET requests only", () => {
     expect(read({ kind: "request", method: "get", path: "/api/states" })).not.toThrow();
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
@@ -151,10 +163,10 @@ describe("assertReadAllowed", () => {
 
   it("refuses WebSocket commands that change something", () => {
     for (const type of [
-      "call_service", "execute_script", "fire_event", "config/entity_registry/update", "config/area_registry/create",
+      "call_service", "execute_script", "config/entity_registry/update", "config/area_registry/create",
       "config/area_registry/delete", "homeassistant/expose_entity", "lovelace/config/save", "config_entries/disable",
       "backup/generate_with_automatic_settings", "hacs/repository/download", "logger/integration_log_level",
-      "recorder/clear_statistics", "config/entity_registry/list/../update", "listing", "x/list/extra",
+      "config/entity_registry/list/../update", "listing", "x/list/extra",
     ]) {
       expect(ws(type), type).toThrow(/execute_write/);
     }
@@ -164,6 +176,6 @@ describe("assertReadAllowed", () => {
     expect(ws("supervisor/api", { endpoint: "/addons", method: "get" })).not.toThrow();
     expect(ws("supervisor/api", { endpoint: "/addons/core_ssh/info" })).not.toThrow();
     expect(ws("supervisor/api", { endpoint: "/addons/core_ssh/start", method: "post" })).toThrow(/execute_write/);
-    expect(ws("supervisor/api", { endpoint: "/host/reboot", method: "get" })).toThrow(/execute_write/);
+    expect(ws("supervisor/api", { endpoint: "/host/reboot", method: "get" })).toThrow(/^Blocked:/);
   });
 });

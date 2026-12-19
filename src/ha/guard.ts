@@ -142,10 +142,11 @@ const READ_WS_TYPES = new Set([
   "lovelace/config", "lovelace/info", "lovelace/resources", "diagnostics/list", "integration/setup_info", "backup/info", "backup/details",
   "repairs/list_issues", "system_health/info", "subscribe_trigger", "subscribe_events", "render_template",
 ]);
+const READ_DENIED_RESPONSE_SERVICES = new Set(["assist_satellite.ask_question", "ai_task.generate_image"]);
 const READ_WS_SUFFIX = /^[a-z0-9_]+(\/[a-z0-9_]+)*\/(list|get)$/;
 
 export type ReadGuardedAction =
-  | { kind: "service"; domain: string; service: string; returnResponse: boolean; response: { optional?: boolean } | undefined }
+  | { kind: "service"; domain: string; service: string; data?: Record<string, unknown>; returnResponse: boolean; response: { optional?: boolean } | undefined }
   | { kind: "request"; method: string; path: string }
   | { kind: "ws"; type: string; payload?: Record<string, unknown> };
 
@@ -153,6 +154,7 @@ const USE_EXECUTE_WRITE = "use execute_write.";
 
 function assertReadServiceAllowed(domain: string, service: string, returnResponse: boolean, response: { optional?: boolean } | undefined): void {
   const name = `${domain.trim().toLowerCase()}.${service.trim().toLowerCase()}`;
+  if (READ_DENIED_RESPONSE_SERVICES.has(name)) deny(`service ${name} has side effects in the house; ${USE_EXECUTE_WRITE}`);
   if (response?.optional !== false) deny(`service ${name} can change Home Assistant; ${USE_EXECUTE_WRITE}`);
   if (!returnResponse) deny(`service ${name} only returns data; call it with { returnResponse: true }.`);
 }
@@ -173,6 +175,8 @@ function assertReadWsAllowed(type: string, payload: Record<string, unknown> | un
 }
 
 export function assertReadAllowed(action: ReadGuardedAction): void {
+  if (action.kind === "service") assertAllowed({ kind: "service", domain: action.domain, service: action.service, data: action.data });
+  else assertAllowed(action);
   if (action.kind === "service") assertReadServiceAllowed(action.domain, action.service, action.returnResponse, action.response);
   else if (action.kind === "ws") assertReadWsAllowed(action.type, action.payload);
   else if (action.method.toUpperCase() !== "GET") deny(`${action.method.toUpperCase()} ${action.path} can change Home Assistant; ${USE_EXECUTE_WRITE}`);

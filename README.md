@@ -76,7 +76,7 @@ the replacement sits in the function map handed to the sandbox, sandbox code
 cannot reach a write function by its flat name either. The four escape hatches
 stay usable behind a separate read guard (`assertReadAllowed` in
 `src/ha/guard.ts`): `callService` only for services whose response is required
-(HA `SupportsResponse.ONLY`) and with `returnResponse: true`, `request` for GET,
+(HA `SupportsResponse.ONLY`) and with `returnResponse: true`, minus a small denylist of response-only services that act in the house (`assist_satellite.ask_question`, `ai_task.generate_image`), `request` for GET,
 `ws`/`wsCollect` for an allowlist of read-only commands (`*/list`, `*/get`,
 traces, recorder reads, logbook, ...), and `supervisor/api` for GET on the
 read endpoints. `activate` is a write. The guard below still applies in
@@ -161,7 +161,9 @@ table on first use.
 Assistant instance before deploying. `HomeAssistantClient` and `HaSocket` reach
 it through an injected fetcher (`src/ha/fetcher.ts`, the shape of a Workers
 `Fetcher`); today `getContext` passes one backed by global `fetch`, and a
-Workers VPC Service binding can replace it in that one place.
+Workers VPC Service binding can replace it there once the binding exists: add
+it to `wrangler.jsonc`, rerun `npm run types`, and pick `HA` in `HaEnv` and use it
+in `getContext`.
 
 The Worker answers on `ha-mcp.crunchypancake.com` (a custom domain) and on the
 `home.crunchypancake.com/mcp` route; both hostnames are accepted by the MCP

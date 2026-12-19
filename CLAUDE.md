@@ -73,12 +73,13 @@ MCP client ─► MCP portal (Access) ─Bearer─► Worker /mcp (createMcpHand
   plus app start/stop/restart/update. `scanActions` walks automation/script configs for denied
   `action`/`service` strings (templated names cannot be checked). Runs inside `callService`, `request`,
   `ha.ws`/`wsCollect`, the config writers and `dev.runActions`.
-  `assertReadAllowed` is the additional read-mode check: `callService` only for response-only services (service
-  catalogue `response.optional === false`) with `returnResponse: true`, `request` GET only, `ws`/`wsCollect` only for
+  `assertReadAllowed` runs `assertAllowed` first (so always-blocked calls say "Blocked"), then is the additional read-mode check: `callService` only for response-only services (service
+  catalogue `response.optional === false`, minus the `READ_DENIED_RESPONSE_SERVICES` denylist) with `returnResponse: true`, `request` GET only, `ws`/`wsCollect` only for
   an allowlist of read-only types (exact names plus `*/list` and `*/get`), `supervisor/api` only GET on `SUPERVISOR_GET`.
 - **`src/ha/fetcher.ts`** — `HaFetcher` (`Pick<Fetcher, "fetch">`) and `globalFetcher`. `HomeAssistantClient` and
   `HaSocket` take one instead of calling global `fetch`; `getContext` chooses it, so switching to a Workers VPC
-  Service binding (`env.HA`) is a one-line change there plus a `wrangler.jsonc` entry.
+  Service binding (`env.HA`) means a `wrangler.jsonc` entry, `npm run types`, `HA` added to the `HaEnv` pick and one line in `getContext`.
+  `HaEnv` is picked from the generated `Env`.
 - **`src/ha/catalog.ts`** — `EntityCatalog`: the queryable view of the house. Joins states to areas
   and floors, narrows them to the exposed set, resolves friendly names to entity IDs, and owns every
   cache. Holds no Workers-runtime imports, so tests can exercise it directly.

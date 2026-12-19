@@ -34,6 +34,8 @@ const services: HaServiceDomain[] = [
     domain: "weather",
     services: { get_forecasts: { response: { optional: false } } },
   },
+  { domain: "assist_satellite", services: { ask_question: { response: { optional: false } } } },
+  { domain: "ai_task", services: { generate_image: { response: { optional: false } } } },
   {
     domain: "light",
     services: { turn_on: {} },
@@ -143,14 +145,26 @@ describe("read-mode core escape hatches", () => {
     const { api, wsCalls } = readSession();
     await api.fns["ws"]!("supervisor/api", { endpoint: "/core/info", method: "get" });
     await expect(api.fns["ws"]!("supervisor/api", { endpoint: "/addons/core_ssh/restart", method: "post" })).rejects.toThrow(/execute_write/);
-    await expect(api.fns["ws"]!("supervisor/api", { endpoint: "/host/reboot", method: "get" })).rejects.toThrow(/execute_write/);
+    await expect(api.fns["ws"]!("supervisor/api", { endpoint: "/host/reboot", method: "get" })).rejects.toThrow(/^Blocked:/);
     expect(wsCalls).toHaveLength(1);
   });
 
-  it("still applies the write-mode guard", async () => {
+  it("reports what is blocked in every mode as blocked, not as a write", async () => {
     const { api } = readSession();
-    await expect(api.fns["ws"]!("auth/current_user_token")).rejects.toThrow(/execute_write|Blocked/);
-    await expect(api.fns["request"]!({ method: "GET", path: "/api/websocket" })).rejects.toThrow(/Blocked/);
+    await expect(api.fns["ws"]!("auth/current_user_token")).rejects.toThrow(/^Blocked:/);
+    await expect(api.fns["ws"]!("backup/delete")).rejects.toThrow(/^Blocked:/);
+    await expect(api.fns["wsCollect"]!("fire_event")).rejects.toThrow(/^Blocked:/);
+    await expect(api.fns["request"]!({ method: "GET", path: "/api/websocket" })).rejects.toThrow(/^Blocked:/);
+    await expect(api.fns["request"]!({ method: "POST", path: "/api/hassio/host/reboot" })).rejects.toThrow(/^Blocked:/);
+    await expect(api.fns["callService"]!("homeassistant", "restart", {}, { returnResponse: true })).rejects.toThrow(/^Blocked:/);
+  });
+
+  it("refuses response-only services with side effects in the house", async () => {
+    const { api, callService } = readSession();
+    for (const [domain, service] of [["assist_satellite", "ask_question"], ["ai_task", "generate_image"]] as [string, string][]) {
+      await expect(api.fns["callService"]!(domain, service, {}, { returnResponse: true }), `${domain}.${service}`).rejects.toThrow(/execute_write/);
+    }
+    expect(callService).not.toHaveBeenCalled();
   });
 
   it("lets template through", async () => {

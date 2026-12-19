@@ -29,10 +29,10 @@ async function find(s: Session, query: string) {
   };
 }
 
-async function guardServiceRead(s: Session, domain: string, service: string, _data?: Rec, options?: { returnResponse?: boolean }) {
+async function guardServiceRead(s: Session, domain: string, service: string, data?: Rec, options?: { returnResponse?: boolean }) {
   const catalogue = await s.catalog.services();
   const response = catalogue.find((d) => d.domain === domain.trim().toLowerCase())?.services?.[service.trim().toLowerCase()]?.response;
-  assertReadAllowed({ kind: "service", domain, service, returnResponse: options?.returnResponse === true, response });
+  assertReadAllowed({ kind: "service", domain, service, data, returnResponse: options?.returnResponse === true, response });
 }
 
 const guardRequestRead = (_s: Session, options?: { method?: string; path?: string }) =>
