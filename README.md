@@ -8,14 +8,17 @@ the instance: author and debug automations, add integrations (core and HACS),
 read logs and traces, tidy the registries, manage helpers, dashboards, updates
 and apps, with an undo journal for configuration changes.
 
-The server has two tools, `search` and `execute`. The model writes a
+The server has three tools, `search`, `execute` and `execute_write`. The model writes a
 JavaScript async arrow function and the server runs it in a sandboxed
 [Dynamic Worker](https://developers.cloudflare.com/workers/runtime-apis/bindings/worker-loader/):
 `search` against a `spec` object (services with their fields, entities, areas,
 an inventory, the signatures of every `ha.*` function and workflow guides),
-`execute` against a typed `ha` API. A whole turn — resolve,
-call, read back, history — fits in one execution, and the Home Assistant token
-never enters the sandbox.
+`execute` (read-only) and `execute_write` against a typed `ha` API. A whole
+turn — resolve, call, read back, history — fits in one execution, and the Home
+Assistant token never enters the sandbox.
+
+Reads and writes are separate tools so the MCP client can auto-approve `search`
+and `execute` and ask before every `execute_write`.
 
 Entity arguments accept a friendly name as readily as an `entity_id`, and
 results are scoped to the entities you exposed to your voice assistant.
@@ -24,7 +27,7 @@ results are scoped to the entities you exposed to your voice assistant.
 
 ```
 MCP client ─► MCP portal ─Bearer─► Worker /mcp (stateless MCP handler)
-                                      │  tools: search, execute
+                                      │  tools: search, execute, execute_write
                                       ├─ buildSpec() ──► spec JSON embedded in the sandbox code
                                       ├─ ha.* host functions ◄─RPC─ Dynamic Worker sandbox (no outbound network)
                                       └─ EntityCatalog ─► HomeAssistantClient ─► HA REST API + /api/websocket
@@ -64,6 +67,21 @@ service catalogue and the instance config for 10 minutes. Registry writes clear
 the lot. The cache lives
 per Worker isolate, so a burst of calls costs one request to Home Assistant.
 
+### Read and write modes
+
+Every function in the host-API manifest carries a `write` flag. `execute` builds
+the host functions in read mode: each write function is replaced by one that
+throws `<namespace>.<fn> changes Home Assistant; use execute_write.`, and since
+the replacement sits in the function map handed to the sandbox, sandbox code
+cannot reach a write function by its flat name either. The four escape hatches
+stay usable behind a separate read guard (`assertReadAllowed` in
+`src/ha/guard.ts`): `callService` only for services whose response is required
+(HA `SupportsResponse.ONLY`) and with `returnResponse: true`, minus a small denylist of response-only services that act in the house (`assist_satellite.ask_question`, `ai_task.generate_image`), `request` for GET,
+`ws`/`wsCollect` for an allowlist of read-only commands (`*/list`, `*/get`,
+traces, recorder reads, logbook, ...), and `supervisor/api` for GET on the
+read endpoints. `activate` is a write. The guard below still applies in
+`execute_write`.
+
 ### Safety guard
 
 `homeassistant.stop` and `homeassistant.restart` are blocked as service calls
@@ -92,7 +110,8 @@ revertible. Config-flow input (passwords) is never stored.
 | Tool | Description |
 |---|---|
 | `search` | Run code against `spec`: `services[domain][service]` (fields, selectors, targets), `entities`, `areas`, `inventory`, `docs` (signature of every `ha.*` function), `guides`, `ws`, `api`, `config`, `exposure` |
-| `execute` | Run code against `ha`: `states`, `state`, `resolve`, `callService`, `activate`, `history`, `template`, `request`, `find`, `related`, `audit`, `ws`, `wsCollect`, plus the namespaces below |
+| `execute` | Read-only: run code against `ha` (`states`, `state`, `resolve`, `history`, `template`, `find`, `related`, `audit`, the read functions of every namespace). Functions that change Home Assistant throw and point to `execute_write`; `callService` only accepts services that return data, `request` is GET-only, `ws`/`wsCollect` only accept read-only commands |
+| `execute_write` | The same `ha` API without the read restrictions: `callService`, `activate`, `request`, `ws`, `wsCollect` and every write function. `destructiveHint` is set so clients can require approval |
 
 | Namespace | Purpose |
 |---|---|
@@ -139,7 +158,16 @@ The undo journal is a D1 database declared in `wrangler.jsonc` by name;
 table on first use.
 
 `HA_URL` is set in `wrangler.jsonc` under `vars` — point it at your own Home
-Assistant instance before deploying. `HA_ASSISTANT` is optional and names the
+Assistant instance before deploying. `HomeAssistantClient` and `HaSocket` reach
+it through an injected fetcher (`src/ha/fetcher.ts`, the shape of a Workers
+`Fetcher`); today `getContext` passes one backed by global `fetch`, and a
+Workers VPC Service binding can replace it there once the binding exists: add
+it to `wrangler.jsonc`, rerun `npm run types`, and pick `HA` in `HaEnv` and use it
+in `getContext`.
+
+The Worker answers on `ha-mcp.crunchypancake.com` (a custom domain) and on the
+`home.crunchypancake.com/mcp` route; both hostnames are accepted by the MCP
+handler. `HA_ASSISTANT` is optional and names the
 assistant whose Expose list to use; it defaults to `conversation`.
 
 `HA_TOKEN` (a long-lived access token from HA, belonging to an **admin**
@@ -185,8 +213,8 @@ npm run typecheck    # tsc --noEmit
 npm run types        # wrangler types
 ```
 
-Tests mock `fetch` — including the WebSocket handshake — so no live Home
-Assistant instance is required to run them.
+Tests inject a fake fetcher — including the WebSocket handshake — so no live
+Home Assistant instance is required to run them.
 
 ## Deploy
 

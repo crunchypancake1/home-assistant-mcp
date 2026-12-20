@@ -14,7 +14,7 @@ import { registry } from "./registry";
 import { scenes } from "./scenes";
 import { scripts } from "./scripts";
 import { system } from "./system";
-import type { ApiNamespace } from "./types";
+import type { ApiFn, ApiNamespace } from "./types";
 import { updates } from "./updates";
 
 /** Namespaces exposed as `ha.<name>.<fn>`; `core` functions are top-level on `ha`. */
@@ -33,16 +33,31 @@ export interface HostApi {
 
 export const flatName = (namespace: string, fn: string) => `${namespace}_${fn}`;
 
-/** The flat functions registered with the sandbox plus the prelude that assembles `ha.<namespace>.<fn>`. */
-export function buildHostApi(session: Session): HostApi {
+export type ApiMode = "read" | "write";
+
+function hostFn(session: Session, mode: ApiMode, label: string, def: ApiFn): HostFn {
+  if (mode === "write" || !def.write) return (...args) => def.run(session, ...args);
+  const guard = def.readGuard;
+  if (!guard) {
+    return async () => {
+      throw new Error(`${label} changes Home Assistant; use execute_write.`);
+    };
+  }
+  return async (...args) => {
+    await guard(session, ...args);
+    return def.run(session, ...args);
+  };
+}
+
+export function buildHostApi(session: Session, mode: ApiMode): HostApi {
   const fns: Record<string, HostFn> = {};
-  for (const [name, def] of Object.entries(core.fns)) fns[name] = (...args) => def.run(session, ...args);
+  for (const [name, def] of Object.entries(core.fns)) fns[name] = hostFn(session, mode, name, def);
   const lines: string[] = [];
   for (const [namespace, group] of Object.entries(NAMESPACES)) {
     const members: string[] = [];
     for (const [name, def] of Object.entries(group.fns)) {
       const flat = flatName(namespace, name);
-      fns[flat] = (...args) => def.run(session, ...args);
+      fns[flat] = hostFn(session, mode, `${namespace}.${name}`, def);
       members.push(`${name}: (...a) => ha.${flat}(...a)`);
     }
     lines.push(`ha.${namespace} = { ${members.join(", ")} };`);
@@ -70,9 +85,13 @@ export function apiDocs(): ApiDocs {
   return docs;
 }
 
-/** One line per namespace for the execute tool description. */
+export const WRITE_MARKER = "*";
+
 export function namespaceIndex(): string {
   return Object.entries(NAMESPACES)
-    .map(([namespace, group]) => `ha.${namespace}.{${Object.keys(group.fns).join(", ")}} - ${group.summary}`)
+    .map(([namespace, group]) => {
+      const names = Object.entries(group.fns).map(([name, def]) => (def.write ? `${name}${WRITE_MARKER}` : name));
+      return `ha.${namespace}.{${names.join(", ")}} - ${group.summary}`;
+    })
     .join("\n");
 }

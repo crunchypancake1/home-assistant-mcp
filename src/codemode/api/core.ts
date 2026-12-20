@@ -1,4 +1,4 @@
-import { assertAllowed } from "../../ha/guard";
+import { assertAllowed, assertReadAllowed } from "../../ha/guard";
 import type { Session } from "../../ha/session";
 import { audit } from "./audit";
 import { api, type ApiNamespace, type Rec } from "./types";
@@ -29,6 +29,17 @@ async function find(s: Session, query: string) {
   };
 }
 
+async function guardServiceRead(s: Session, domain: string, service: string, data?: Rec, options?: { returnResponse?: boolean }) {
+  const catalogue = await s.catalog.services();
+  const response = catalogue.find((d) => d.domain === domain.trim().toLowerCase())?.services?.[service.trim().toLowerCase()]?.response;
+  assertReadAllowed({ kind: "service", domain, service, data, returnResponse: options?.returnResponse === true, response });
+}
+
+const guardRequestRead = (_s: Session, options?: { method?: string; path?: string }) =>
+  assertReadAllowed({ kind: "request", method: String(options?.method ?? ""), path: String(options?.path ?? "") });
+
+const guardWsRead = (_s: Session, type: string, payload?: Rec) => assertReadAllowed({ kind: "ws", type: String(type), payload: payload ?? {} });
+
 export const core: ApiNamespace = {
   summary: "Entities, service calls, history, templates, raw REST and WebSocket access.",
   fns: {
@@ -44,6 +55,7 @@ export const core: ApiNamespace = {
       "Calls a service; entity_id/area_id (also inside target) accept names.",
       (s: Session, domain: string, service: string, data?: Rec, options?: { returnResponse?: boolean }) => s.core.callService(domain, service, data, options),
       true,
+      guardServiceRead,
     ),
     activate: api("activate(ref: string): Promise<{ activated, service }>", "Runs an automation, script or scene, or presses a button.", (s: Session, ref: string) => s.core.activate(ref), true),
     history: api(
@@ -57,6 +69,7 @@ export const core: ApiNamespace = {
       "Guarded raw REST call under /api/ (GET-only for /api/config, /api/states, /api/events).",
       (s: Session, options: Parameters<Session["core"]["request"]>[0]) => s.core.request(options),
       true,
+      guardRequestRead,
     ),
     find: api(
       "find(query: string): Promise<{ entities, areas, services, integrations }>",
@@ -84,6 +97,7 @@ export const core: ApiNamespace = {
         return ws(s, type, payload ?? {});
       },
       true,
+      guardWsRead,
     ),
     wsCollect: api(
       "wsCollect(type: string, payload?: object, opts?: { seconds?: number, max?: number }): Promise<unknown[]>",
@@ -93,6 +107,7 @@ export const core: ApiNamespace = {
         return s.ws.collect(type, payload ?? {}, options ?? {});
       },
       true,
+      guardWsRead,
     ),
   },
 };

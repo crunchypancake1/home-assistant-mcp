@@ -4,7 +4,7 @@ import { createServer } from "./server";
 
 const handler = createMcpHandler(createServer, {
   route: "/mcp",
-  allowedHostnames: ["home.crunchypancake.com", "localhost", "127.0.0.1"],
+  allowedHostnames: ["ha-mcp.crunchypancake.com", "home.crunchypancake.com", "localhost", "127.0.0.1"],
 });
 
 export default {

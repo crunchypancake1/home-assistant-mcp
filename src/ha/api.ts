@@ -7,6 +7,7 @@ import type {
   HaState,
 } from "../types";
 import { HaApiError } from "./errors";
+import type { HaFetcher } from "./fetcher";
 import { HaSocket } from "./ws";
 
 export { HaApiError };
@@ -53,12 +54,13 @@ export class HomeAssistantClient {
   constructor(
     baseUrl: string,
     private readonly token: string,
+    private readonly fetcher: HaFetcher,
   ) {
     this.origin = baseUrl.replace(/\/$/, "");
   }
 
   private send(path: string, init: RequestInit = {}): Promise<Response> {
-    return fetch(`${this.origin}${path}`, {
+    return this.fetcher.fetch(`${this.origin}${path}`, {
       ...init,
       headers: {
         ...(init.headers ?? {}),
@@ -182,7 +184,7 @@ export class HomeAssistantClient {
 
   /** A lazily-connected WebSocket session for the commands that have no REST equivalent. */
   socket(): HaSocket {
-    return new HaSocket(this.origin, this.token);
+    return new HaSocket(this.origin, this.token, this.fetcher);
   }
 
   async getConfigEntries(): Promise<unknown[]> {

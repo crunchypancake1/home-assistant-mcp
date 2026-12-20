@@ -1,11 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { HaSocket } from "../src/ha/ws";
-import { FakeWebSocket, mockSocket } from "./fakes";
+import { FakeWebSocket, fakeFetcher, mockSocket } from "./fakes";
 
 const auth = (msg: Record<string, unknown>) => (msg["type"] === "auth" ? { type: "auth_ok" } : undefined);
 
 describe("HaSocket", () => {
-  beforeEach(() => vi.restoreAllMocks());
+  let http: ReturnType<typeof fakeFetcher>;
+
+  beforeEach(() => {
+    http = fakeFetcher();
+  });
 
   it("multiplexes concurrent commands by id over one connection", async () => {
     const replies: Record<number, unknown> = {};
@@ -14,8 +18,8 @@ describe("HaSocket", () => {
       replies[msg["id"] as number] = msg["type"];
       return undefined;
     });
-    const spy = mockSocket(ws);
-    const socket = new HaSocket("https://ha.example.com", "tok");
+    const spy = mockSocket(http.fetch, ws);
+    const socket = new HaSocket("https://ha.example.com", "tok", http.fetcher);
     const a = socket.command("one");
     const b = socket.command("two");
     await vi.waitFor(() => expect(Object.keys(replies)).toHaveLength(2));
@@ -31,18 +35,18 @@ describe("HaSocket", () => {
   });
 
   it("rejects when auth is refused", async () => {
-    mockSocket(new FakeWebSocket(() => ({ type: "auth_invalid" })));
-    await expect(new HaSocket("https://ha.example.com", "bad").command("x")).rejects.toThrow(/auth rejected/);
+    mockSocket(http.fetch, new FakeWebSocket(() => ({ type: "auth_invalid" })));
+    await expect(new HaSocket("https://ha.example.com", "bad", http.fetcher).command("x")).rejects.toThrow(/auth rejected/);
   });
 
   it("surfaces command errors with the command name", async () => {
-    mockSocket(new FakeWebSocket((m) => auth(m) ?? { id: m["id"], type: "result", success: false, error: { message: "nope" } }));
-    await expect(new HaSocket("https://ha.example.com", "t").command("thing/do")).rejects.toThrow(/thing\/do failed: nope/);
+    mockSocket(http.fetch, new FakeWebSocket((m) => auth(m) ?? { id: m["id"], type: "result", success: false, error: { message: "nope" } }));
+    await expect(new HaSocket("https://ha.example.com", "t", http.fetcher).command("thing/do")).rejects.toThrow(/thing\/do failed: nope/);
   });
 
   it("times out a command that never answers", async () => {
-    mockSocket(new FakeWebSocket((m) => auth(m)));
-    await expect(new HaSocket("https://ha.example.com", "t").command("slow", {}, { timeoutMs: 20 })).rejects.toThrow(/timed out/);
+    mockSocket(http.fetch, new FakeWebSocket((m) => auth(m)));
+    await expect(new HaSocket("https://ha.example.com", "t", http.fetcher).command("slow", {}, { timeoutMs: 20 })).rejects.toThrow(/timed out/);
   });
 
   it("collects events then unsubscribes", async () => {
@@ -57,8 +61,8 @@ describe("HaSocket", () => {
       }
       return { id: m["id"], type: "result", success: true, result: null };
     });
-    mockSocket(ws);
-    const socket = new HaSocket("https://ha.example.com", "t");
+    mockSocket(http.fetch, ws);
+    const socket = new HaSocket("https://ha.example.com", "t", http.fetcher);
     const events = await socket.collect("subscribe_trigger", { trigger: {} }, { seconds: 0.05 });
     expect(events).toEqual([{ n: 1 }, { n: 2 }]);
     const sent = ws.sent.map((s) => JSON.parse(s) as Record<string, unknown>);

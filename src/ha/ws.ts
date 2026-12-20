@@ -1,4 +1,5 @@
 import { HaApiError } from "./errors";
+import type { HaFetcher } from "./fetcher";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 8_000;
@@ -45,6 +46,7 @@ export class HaSocket {
   constructor(
     private readonly origin: string,
     private readonly token: string,
+    private readonly fetcher: HaFetcher,
   ) {}
 
   connect(): Promise<void> {
@@ -53,7 +55,7 @@ export class HaSocket {
   }
 
   private async open(): Promise<void> {
-    const res = await fetch(`${this.origin}/api/websocket`, { headers: { Upgrade: "websocket" } });
+    const res = await this.fetcher.fetch(`${this.origin}/api/websocket`, { headers: { Upgrade: "websocket" } });
     const ws = (res as unknown as { webSocket?: Socket | null }).webSocket;
     if (!ws) throw new HaApiError(res.status, "/api/websocket", `WebSocket handshake refused (HTTP ${res.status})`);
 
