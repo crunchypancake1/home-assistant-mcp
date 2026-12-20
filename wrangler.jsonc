@@ -32,8 +32,7 @@
   ],
   "workers_dev": false,
   "routes": [
-    { "pattern": "ha-mcp.crunchypancake.com", "custom_domain": true },
-    { "pattern": "home.crunchypancake.com/mcp", "zone_name": "crunchypancake.com" }
+    { "pattern": "ha-mcp.crunchypancake.com", "custom_domain": true }
   ],
   "observability": {
     "logs": { "enabled": true, "invocation_logs": true }
