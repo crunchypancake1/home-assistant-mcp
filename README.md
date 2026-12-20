@@ -165,10 +165,9 @@ Workers VPC Service binding can replace it there once the binding exists: add
 it to `wrangler.jsonc`, rerun `npm run types`, and pick `HA` in `HaEnv` and use it
 in `getContext`.
 
-The Worker answers on `ha-mcp.crunchypancake.com` (a custom domain) and on the
-`home.crunchypancake.com/mcp` route; both hostnames are accepted by the MCP
-handler. `HA_ASSISTANT` is optional and names the
-assistant whose Expose list to use; it defaults to `conversation`.
+The Worker answers on `ha-mcp.crunchypancake.com`, a custom domain, and that
+hostname is the only one the MCP handler accepts. `HA_ASSISTANT` is optional and
+names the assistant whose Expose list to use; it defaults to `conversation`.
 
 `HA_TOKEN` (a long-lived access token from HA, belonging to an **admin**
 user so the Expose list is readable) is read from Cloudflare's
